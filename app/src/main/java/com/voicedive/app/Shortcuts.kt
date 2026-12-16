@@ -44,7 +44,14 @@ object Shortcuts {
             return Hit("Checking the weather") { Apps.webSearch(ctx, s, null) }
         }
 
-        // Plain web search
+        // YouTube search said other ways: "search youtube for X", "search in youtube for X", "youtube search X"
+        Regex("^(?:search|look) (?:in |on )?youtube (?:for )?(.+)$|^youtube search (?:for )?(.+)$|^(?:search|find|look up) (.+?) (?:in|on) youtube$").find(s)?.let { m ->
+            val q = m.groupValues.drop(1).firstOrNull { it.isNotEmpty() } ?: return null
+            return youtube(ctx, q)
+        }
+
+        // Plain web search (not "search here…" / "in this app…": those need the screen, so Gemini handles them)
+        if (Regex("\\b(here|this|in the app|in this|youtube)\\b").containsMatchIn(s)) return null
         Regex("^(?:search for|search|google|look up) (.+?)(?: on (?:google|chrome|the web|the internet|internet))?$").find(s)?.let {
             val q = it.groupValues[1]
             return Hit("Searching \"$q\"") { Apps.webSearch(ctx, q, null) }

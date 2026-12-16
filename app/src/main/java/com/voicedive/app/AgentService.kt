@@ -461,6 +461,7 @@ Rules:
     fun stop() {
         cancel = true
         handsFreeActive = false
+        activeGemini?.abort()
         confirmLatch?.countDown()
         if (listening) {
             recognizer?.cancel()
@@ -595,6 +596,12 @@ Rules:
         val started = SystemClock.uptimeMillis()
         worker.execute {
             try {
+                val quick = if (pendingQuestionFree(goal)) quickScreenCommand(goal) else null
+                if (quick != null) {
+                    RunLog.add("Quick: $quick")
+                    finish(quick)
+                    return@execute
+                }
                 val hit = if (pendingQuestionFree(goal)) Shortcuts.match(this, goal) else null
                 if (hit != null) {
                     RunLog.add("Shortcut: ${hit.say}")
@@ -623,13 +630,53 @@ Rules:
         }
     }
 
+    /** Simple screen commands handled instantly, no AI: back, home, scroll, pause, screenshot… */
+    private fun quickScreenCommand(goal: String): String? {
+        val s = Shortcuts.normalize(goal).removePrefix("now ").trim()
+        fun media(code: Int, say: String): String {
+            val am = getSystemService(android.media.AudioManager::class.java)
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            return say
+        }
+        return when {
+            Regex("^(?:go )?back$|^go back(?: a page| once)?$|^previous (?:page|screen)$").matches(s) -> {
+                performGlobalAction(GLOBAL_ACTION_BACK); "Went back."
+            }
+            Regex("^(?:go )?home$|^go to (?:the )?home ?screen$|^close (?:this|the|all)(?: window| app| apps)?$|^minimi[sz]e(?: this)?$").matches(s) -> {
+                performGlobalAction(GLOBAL_ACTION_HOME); "Went to the home screen."
+            }
+            Regex("^(?:show )?recent(?:s| apps)$").matches(s) -> {
+                performGlobalAction(GLOBAL_ACTION_RECENTS); "Showing recent apps."
+            }
+            Regex("^(?:open |show )?(?:the )?notifications$").matches(s) -> {
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); "Showing notifications."
+            }
+            Regex("^(?:take a |take )?screenshot$").matches(s) -> {
+                performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT); "Screenshot taken."
+            }
+            Regex("^scroll(?: down)?$|^(?:go )?down$").matches(s) -> { scroll(null, "down"); "Scrolled down." }
+            Regex("^scroll up$|^(?:go )?up$").matches(s) -> { scroll(null, "up"); "Scrolled up." }
+            Regex("^(?:pause|stop)(?: the| this)?(?: video| music| song)?$").matches(s) ->
+                media(KeyEvent.KEYCODE_MEDIA_PAUSE, "Paused.")
+            Regex("^(?:play|resume|continue)(?: the| this)?(?: video| music| song)?$").matches(s) ->
+                media(KeyEvent.KEYCODE_MEDIA_PLAY, "Playing.")
+            Regex("^(?:next|skip)(?: video| song| track)?$").matches(s) -> media(KeyEvent.KEYCODE_MEDIA_NEXT, "Next.")
+            Regex("^previous(?: video| song| track)$").matches(s) -> media(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Previous.")
+            else -> null
+        }
+    }
+
     private fun pendingQuestionFree(goal: String) = !goal.contains("(You asked:")
 
     private fun runAgent(goal: String) {
         if (Prefs.apiKey(this).isBlank()) {
             throw Exception("Add your Gemini key in the VoiceDive app first.")
         }
-        agentLoop(goal, Gemini(Prefs.apiKey(this), Prefs.model(this)))
+        val simple = goal.split(" ").size <= 6 && !Regex("\\b(and|then|after|all|every|consolidate|compare)\\b").containsMatchIn(goal.lowercase())
+        val model = if (simple && Prefs.model(this) == Prefs.DEFAULT_MODEL) Prefs.FAST_MODEL else Prefs.model(this)
+        RunLog.add("Model: $model")
+        agentLoop(goal, Gemini(Prefs.apiKey(this), model))
     }
 
     private fun finish(msg: String) {
@@ -711,7 +758,7 @@ Rules:
             }
 
             val t0 = SystemClock.uptimeMillis()
-            val reply = ask(gemini, prompt, shot.b64)
+            val reply = askOrStop(gemini, prompt, shot.b64)
             RunLog.add("Gemini #$call (${(SystemClock.uptimeMillis() - t0) / 100 / 10.0}s): ${reply.take(400)}")
 
             val j = try {
@@ -825,11 +872,16 @@ Rules:
         finish("I couldn't finish that in time. Try saying it more simply.")
     }
 
+    @Volatile private var activeGemini: Gemini? = null
+
     private fun ask(g: Gemini, prompt: String, b64: String?): String {
+        activeGemini = g
         for (attempt in 1..5) {
             if (cancel) throw StopException()
             try {
                 return g.generate(SYSTEM, prompt, b64)
+            } catch (e: StopException) {
+                throw e
             } catch (e: RateLimitException) {
                 RunLog.add("Free limit hit, waiting ${e.waitSeconds}s")
                 for (left in e.waitSeconds downTo 1) {
@@ -839,6 +891,14 @@ Rules:
             }
         }
         throw Exception("Gemini's free limit is used up for now. Try again in a minute.")
+    }
+
+    private fun askOrStop(g: Gemini, prompt: String, b64: String?): String = try {
+        ask(g, prompt, b64)
+    } catch (e: StopException) {
+        throw e
+    } catch (e: Exception) {
+        if (cancel) throw StopException() else throw e
     }
 
     private fun parseJson(text: String): JSONObject {
@@ -1110,7 +1170,9 @@ Rules:
                     .putExtra(Intent.EXTRA_TEXT, text)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val keep = Intent(i).setPackage("com.google.android.keep")
+                val notesPkg = Apps.find(this, "notes")?.second
                 if (Apps.start(this, keep)) "opened Google Keep with the note (tap Save/back to keep it)"
+                else if (notesPkg != null && Apps.start(this, Intent(i).setPackage(notesPkg))) "opened Notes with the note"
                 else if (Apps.start(this, Intent.createChooser(i, "Save note").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                     "opened a notes app picker with the note"
                 else "failed: no notes app"

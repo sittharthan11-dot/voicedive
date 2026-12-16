@@ -21,6 +21,18 @@ class Gemini(private val apiKey: String, private val model: String) {
 
     fun isModel(name: String) = model == name
 
+    @Volatile private var current: HttpURLConnection? = null
+    @Volatile private var aborted = false
+
+    /** Cancels a request in progress (used by Stop). */
+    fun abort() {
+        aborted = true
+        try {
+            current?.disconnect()
+        } catch (e: Exception) {
+        }
+    }
+
     /** Lowest thinking level each model accepts: less thinking = faster answers. */
     private fun thinkingLevel(): String? = when {
         thinkingUnsupported -> null
@@ -33,6 +45,7 @@ class Gemini(private val apiKey: String, private val model: String) {
         // Busy/overloaded (5xx): wait and retry a couple of times before giving up.
         var wait = 1500L
         for (attempt in 1..3) {
+            if (aborted) throw Exception("stopped")
             try {
                 return generateThinkingSafe(system, text, jpegBase64)
             } catch (e: GeminiHttpException) {
@@ -106,17 +119,31 @@ class Gemini(private val apiKey: String, private val model: String) {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
-            c.connectTimeout = 15000
-            c.readTimeout = 60000
+            current = c
+            c.connectTimeout = 10000
+            // A step should never hang: slow answers are treated like "busy" and retried/fallen back.
+            c.readTimeout = 20000
             c.setRequestProperty("x-goog-api-key", apiKey)
             c.setRequestProperty("Content-Type", "application/json")
             if (body != null) {
                 c.doOutput = true
                 c.outputStream.use { it.write(body.toByteArray()) }
             }
-            val code = c.responseCode
+            val code = try {
+                c.responseCode
+            } catch (e: java.net.SocketTimeoutException) {
+                if (aborted) throw Exception("stopped")
+                throw GeminiHttpException(504, "Gemini took too long to answer")
+            } catch (e: java.io.IOException) {
+                if (aborted) throw Exception("stopped")
+                throw e
+            }
             val stream = if (code in 200..299) c.inputStream else c.errorStream
-            val txt = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            val txt = try {
+                stream?.bufferedReader()?.use { it.readText() } ?: ""
+            } catch (e: java.net.SocketTimeoutException) {
+                throw GeminiHttpException(504, "Gemini took too long to answer")
+            }
             if (code == 429) throw RateLimitException(retrySeconds(txt))
             if (code !in 200..299) throw GeminiHttpException(code, "Gemini error $code: ${errorMessage(txt)}")
             return JSONObject(txt)

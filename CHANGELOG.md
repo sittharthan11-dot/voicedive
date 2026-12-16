@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1 (build 11)
+Owner log (tab): Gemini Flash sometimes took 30–60 s or timed out; "go back" waited a minute;
+"search in YouTube for AI videos" became a Google search; Stop didn't stop a slow request.
+- **Instant screen commands (no AI)**: back, home/close/minimise, recents, notifications, screenshot,
+  scroll up/down, play/pause/next/previous.
+- **YouTube search phrasing**: "search (in) YouTube for X", "YouTube search X", "find X on YouTube".
+  Searches mentioning "here"/"this" go to Gemini (they need the current screen).
+- **Never hang**: a Gemini answer slower than 20 s counts as busy → retry → other model.
+- **Short, simple requests use Flash-Lite first** (fast); multi-step ones use Flash.
+- **Stop aborts** a Gemini request in progress immediately.
+- `save_note` tries Google Keep, then the device's Notes app, then a picker.
+
 ## 0.6 (build 10)
 Owner testing on tab + phone: answers to VoiceDive's questions piled up and swallowed new commands;
 the log lost earlier tasks; it asked the owner to take screenshots/seek videos; a tap on Chrome's
