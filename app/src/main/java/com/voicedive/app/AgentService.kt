@@ -11,10 +11,12 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -23,19 +25,18 @@ import android.util.Base64
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -46,8 +47,9 @@ class Element(val id: Int, val node: AccessibilityNodeInfo, val rect: Rect, val 
 class Shot(val b64: String?, val scale: Float, val w: Int, val h: Int)
 
 /**
- * The "hands and eyes": an accessibility service that shows a floating mic,
- * listens, looks at the screen, asks Gemini for the next step and carries it out.
+ * The "hands and eyes": an accessibility service with a Skydive-style bar at the
+ * bottom of the screen. It listens, tries an instant shortcut, and otherwise asks
+ * Gemini for a short plan of actions and carries them out.
  */
 class AgentService : AccessibilityService() {
 
@@ -55,7 +57,8 @@ class AgentService : AccessibilityService() {
         @Volatile
         var instance: AgentService? = null
 
-        private const val MAX_STEPS = 25
+        private const val MAX_CALLS = 12
+        private const val MAX_ACTIONS_PER_CALL = 6
         private const val IDLE = 0xFF1E88E5.toInt()
         private const val LISTEN = 0xFFE53935.toInt()
         private const val BUSY = 0xFFFB8C00.toInt()
@@ -65,28 +68,39 @@ class AgentService : AccessibilityService() {
             RegexOption.IGNORE_CASE
         )
 
-        private const val SYSTEM = """You are VoiceDive, an agent that operates an Android tablet for its owner.
-Each turn you get the owner's goal, the steps taken so far, a screenshot, and a numbered list of on-screen elements with their centre coordinates in screenshot pixels.
-Choose exactly ONE next action. Reply with ONLY a JSON object with these keys:
-{"thought": "short reasoning",
- "action": "tap" | "long_press" | "type" | "enter" | "scroll" | "swipe" | "back" | "home" | "recents" | "notifications" | "open_app" | "wait" | "done" | "ask_user",
- "id": element number to act on (prefer this over x/y),
- "x": number, "y": number (only if no element fits; screenshot pixels),
- "x2": number, "y2": number (end point for swipe),
- "text": "text to type",
- "submit": true to press enter after typing,
- "direction": "up" | "down" | "left" | "right" (for scroll; "down" reveals content further down),
- "app": "app name for open_app",
- "risky": true if this action sends a message, posts, deletes, pays, buys, books, calls or otherwise cannot be undone,
- "say": "one short sentence for the owner (required for done and ask_user)"}
+        private val SCREEN_CHANGERS = setOf(
+            "tap", "long_press", "enter", "back", "home", "recents", "notifications",
+            "open_app", "open_url", "web_search", "scroll", "swipe"
+        )
+
+        private const val SYSTEM = """You operate an Android tablet for its owner, quickly and carefully.
+Each turn you get: the owner's goal, what has been done so far, a screenshot, and a numbered list of elements on the CURRENT screen with centre coordinates in screenshot pixels.
+Plan the next 1 to 5 actions you can confidently predict, so the owner waits less.
+Reply with ONLY this JSON:
+{"say": "very short status or answer for the owner",
+ "actions": [ {action}, ... ],
+ "finish": true only if the goal will certainly be complete after these actions}
+Each action is an object with "do" set to one of:
+ "tap", "long_press": use "id" (or "label" after the screen has changed; or "x","y" as a last resort)
+ "type": "text"; optional "id"/"label" of the field (otherwise the focused field); "submit": true presses enter after
+ "enter": press enter/search on the keyboard
+ "scroll": "direction" up/down/left/right ("down" reveals content further down); optional "id" of the list
+ "swipe": "x","y","x2","y2"
+ "back", "home", "recents", "notifications"
+ "open_app": "app" (app name) - fastest way to start an app
+ "web_search": "query" - opens a Google search in the browser
+ "open_url": "url"
+ "wait": wait 2 seconds for something to load
+ "done": the goal is already complete (put the result in "say")
+ "ask_user": you need information only the owner has, or the goal is unclear (put the question in "say")
+Any action may add "risky": true if it sends a message, posts, deletes, pays, buys, books, calls or cannot be undone.
 Rules:
-- Use open_app to launch apps instead of hunting on the home screen.
-- To type, use "type" with the id of the text field.
-- When the goal is complete, use "done" and say briefly what you did.
-- If you need information only the owner has, or the goal is unclear, use "ask_user".
-- Never type passwords, card numbers, PINs or one-time codes: use "ask_user" and tell the owner to do that part.
-- If the last step did not change anything, try a different approach.
-- Keep "say" very short."""
+- Element ids are only valid for the CURRENT screen. After an action that changes the screen (tap, open_app, enter...), refer to later elements by their visible "label" text instead of "id".
+- Typical batch: [{"do":"tap","id":4},{"do":"type","text":"lo-fi music","submit":true}].
+- Prefer open_app, web_search and open_url over navigating by hand.
+- Never type passwords, card numbers, PINs or one-time codes: use ask_user so the owner does that part.
+- If something did not work, try a different way.
+- Keep "say" under 12 words."""
     }
 
     private lateinit var wm: WindowManager
@@ -94,12 +108,15 @@ Rules:
     private val worker = Executors.newSingleThreadExecutor()
     private val shotExecutor = Executors.newSingleThreadExecutor()
 
-    private var root: LinearLayout? = null
-    private lateinit var params: WindowManager.LayoutParams
+    // overlay
+    private var bar: LinearLayout? = null
+    private lateinit var barParams: WindowManager.LayoutParams
+    private var glow: GlowView? = null
     private lateinit var statusView: TextView
     private lateinit var micView: TextView
     private lateinit var stopView: TextView
     private lateinit var confirmRow: LinearLayout
+    private var hideStatus: Runnable? = null
 
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
@@ -109,6 +126,7 @@ Rules:
     @Volatile private var listening = false
     @Volatile private var confirmLatch: CountDownLatch? = null
     @Volatile private var confirmAnswer = false
+    @Volatile private var lastEventAt = 0L
     private var pendingQuestion: Pair<String, String>? = null
 
     // ---------------------------------------------------------------- lifecycle
@@ -116,12 +134,15 @@ Rules:
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        Prefs.migrate(this)
         wm = getSystemService(WindowManager::class.java)
         tts = TextToSpeech(this) { _ -> }
         buildOverlay()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        lastEventAt = SystemClock.uptimeMillis()
+    }
 
     override fun onInterrupt() {
         stop()
@@ -131,7 +152,8 @@ Rules:
         instance = null
         cancel = true
         try {
-            root?.let { wm.removeView(it) }
+            bar?.let { wm.removeView(it) }
+            glow?.let { wm.removeView(it) }
         } catch (e: Exception) {
         }
         recognizer?.destroy()
@@ -155,116 +177,124 @@ Rules:
     private fun circle(color: Int) = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(color)
+        setStroke(dp(3), 0x66FFFFFF)
     }
 
-    private fun rounded(color: Int) = GradientDrawable().apply {
-        cornerRadius = dp(14).toFloat()
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
         setColor(color)
     }
 
-    private fun pill(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
+    private fun pill(label: String, color: Int, size: Float, onClick: () -> Unit) = TextView(this).apply {
         text = label
         setTextColor(Color.WHITE)
-        textSize = 15f
+        textSize = size
+        setTypeface(typeface, Typeface.BOLD)
         gravity = Gravity.CENTER
-        setPadding(dp(16), dp(8), dp(16), dp(8))
-        background = rounded(color)
+        setPadding(dp(22), dp(12), dp(22), dp(12))
+        background = rounded(color, 28)
         setOnClickListener { onClick() }
     }
 
+    private fun wrap() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+    )
+
     private fun buildOverlay() {
+        val screenW = wm.currentWindowMetrics.bounds.width()
+
+        // Glow layer: full screen, never takes touches.
+        val g = GlowView(this)
+        val gp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            setFitInsetsTypes(0)
+        }
+        wm.addView(g, gp)
+        glow = g
+
+        // Bottom-centre bar.
         statusView = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 14f
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = rounded(0xE6222222.toInt())
-            maxWidth = dp(280)
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.15f)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            background = rounded(0xF0202124.toInt(), 22)
+            maxWidth = min((screenW * 0.9f).toInt(), dp(640))
             visibility = View.GONE
         }
         confirmRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
             visibility = View.GONE
-            addView(pill("Yes", 0xFF2E7D32.toInt()) { answer(true) })
-            addView(pill("No", 0xFFC62828.toInt()) { answer(false) },
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { leftMargin = dp(8) })
+            addView(pill("Yes, do it", 0xFF2E7D32.toInt(), 18f) { answer(true) })
+            addView(pill("No", 0xFFC62828.toInt(), 18f) { answer(false) },
+                wrap().apply { leftMargin = dp(14) })
         }
         micView = TextView(this).apply {
             text = "🎤"
-            textSize = 24f
+            textSize = 26f
             gravity = Gravity.CENTER
             background = circle(IDLE)
+            elevation = dp(6).toFloat()
+            setOnClickListener { onMicTapped() }
         }
-        stopView = pill("■ Stop", 0xFFC62828.toInt()) { stop() }.apply { visibility = View.GONE }
+        stopView = pill("■  Stop", 0xFFC62828.toInt(), 16f) { stop() }.apply { visibility = View.GONE }
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(micView, LinearLayout.LayoutParams(dp(66), dp(66)))
+            addView(stopView, wrap().apply { leftMargin = dp(12) })
+        }
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(statusView)
-            addView(confirmRow, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) })
-            addView(micView, LinearLayout.LayoutParams(dp(58), dp(58)).apply { topMargin = dp(6) })
-            addView(stopView, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) })
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(statusView, wrap())
+            addView(confirmRow, wrap().apply { topMargin = dp(10) })
+            addView(controls, wrap().apply { topMargin = dp(10) })
         }
-        root = col
-
-        params = WindowManager.LayoutParams(
+        barParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(8)
-            y = dp(220)
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(28)
         }
-
-        micView.setOnTouchListener(object : View.OnTouchListener {
-            var sx = 0f
-            var sy = 0f
-            var px = 0
-            var py = 0
-            var moved = false
-            override fun onTouch(v: View, e: MotionEvent): Boolean {
-                when (e.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        sx = e.rawX; sy = e.rawY; px = params.x; py = params.y; moved = false
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = e.rawX - sx
-                        val dy = e.rawY - sy
-                        if (abs(dx) > dp(8) || abs(dy) > dp(8)) moved = true
-                        if (moved) {
-                            params.x = px + dx.toInt()
-                            params.y = py + dy.toInt()
-                            wm.updateViewLayout(col, params)
-                        }
-                    }
-                    MotionEvent.ACTION_UP -> if (!moved) {
-                        v.performClick()
-                        onMicTapped()
-                    }
-                }
-                return true
-            }
-        })
-
-        wm.addView(col, params)
-        setStatus("VoiceDive is on. Tap 🎤 and speak.")
-        main.postDelayed({ if (!running && !listening) setStatus(null) }, 4000)
+        wm.addView(col, barParams)
+        bar = col
+        setStatus("VoiceDive is on. Tap 🎤 and speak.", 4000)
     }
 
-    private fun setStatus(s: String?) = main.post {
-        if (s.isNullOrBlank()) {
-            statusView.visibility = View.GONE
-        } else {
-            statusView.text = s
-            statusView.visibility = View.VISIBLE
+    /** Shows text in the pill. hideAfterMs = 0 keeps it until replaced. */
+    private fun setStatus(s: String?, hideAfterMs: Long = 0) {
+        main.post {
+            hideStatus?.let { main.removeCallbacks(it) }
+            if (s.isNullOrBlank()) {
+                statusView.visibility = View.GONE
+            } else {
+                statusView.text = s
+                statusView.visibility = View.VISIBLE
+                if (hideAfterMs > 0) {
+                    val r = Runnable { if (!running && !listening) statusView.visibility = View.GONE }
+                    hideStatus = r
+                    main.postDelayed(r, hideAfterMs)
+                }
+            }
         }
     }
 
@@ -277,10 +307,35 @@ Rules:
                 else -> IDLE
             }
         )
+        if (running) glow?.startGlow() else glow?.stopGlow()
     }
 
     private fun speak(s: String) {
         if (Prefs.speak(this)) tts?.speak(s, TextToSpeech.QUEUE_FLUSH, null, "vd")
+    }
+
+    /** Runs on the main thread and waits for it (used from the worker). */
+    private fun onMain(block: () -> Unit) {
+        val l = CountDownLatch(1)
+        main.post {
+            try {
+                block()
+            } finally {
+                l.countDown()
+            }
+        }
+        l.await(1, TimeUnit.SECONDS)
+    }
+
+    /** Let our own touches pass through the bar while we tap the screen. */
+    private fun barPassThrough(on: Boolean) = onMain {
+        val b = bar ?: return@onMain
+        barParams.flags = if (on) barParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        else barParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        try {
+            wm.updateViewLayout(b, barParams)
+        } catch (e: Exception) {
+        }
     }
 
     fun stop() {
@@ -291,7 +346,7 @@ Rules:
             listening = false
         }
         tts?.stop()
-        setStatus("Stopped.")
+        setStatus("Stopped.", 3000)
         refreshButtons()
     }
 
@@ -307,11 +362,11 @@ Rules:
 
     private fun startListening() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            setStatus("Open the VoiceDive app and tap \"Allow microphone\".")
+            setStatus("Open the VoiceDive app and tap \"Allow microphone\".", 6000)
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus("No speech engine found. Install or update the Google app, or type the task in the VoiceDive app.")
+            setStatus("No speech engine found. Update the Google app, or type the task in the VoiceDive app.", 8000)
             return
         }
         if (recognizer == null) {
@@ -346,9 +401,8 @@ Rules:
             refreshButtons()
             val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (t.isNullOrBlank()) {
-                setStatus("Didn't catch that. Tap 🎤 and try again.")
+                setStatus("Didn't catch that. Tap 🎤 and try again.", 5000)
             } else {
-                setStatus("“$t”")
                 handleSpoken(t)
             }
         }
@@ -359,7 +413,8 @@ Rules:
             setStatus(
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
                     "Didn't catch that. Tap 🎤 and try again."
-                else "Speech problem (code $error). Try again."
+                else "Speech problem (code $error). Try again.",
+                5000
             )
         }
     }
@@ -371,53 +426,91 @@ Rules:
         runTask(goal)
     }
 
-    // ---------------------------------------------------------------- agent loop
+    // ---------------------------------------------------------------- running a task
 
     fun runTask(goal: String) {
         if (running) return
-        val key = Prefs.apiKey(this)
-        if (key.isBlank()) {
-            setStatus("Add your Gemini key in the VoiceDive app first.")
-            return
-        }
         running = true
         cancel = false
         refreshButtons()
+        setStatus("“$goal”")
+        RunLog.clear()
+        RunLog.add("Goal: $goal")
+        val started = SystemClock.uptimeMillis()
         worker.execute {
             try {
-                agentLoop(goal, Gemini(key, Prefs.model(this)))
+                val hit = if (pendingQuestionFree(goal)) Shortcuts.match(this, goal) else null
+                if (hit != null) {
+                    RunLog.add("Shortcut: ${hit.say}")
+                    if (hit.action()) {
+                        finish(hit.say)
+                    } else {
+                        RunLog.add("Shortcut failed, asking Gemini")
+                        runAgent(goal)
+                    }
+                } else {
+                    runAgent(goal)
+                }
             } catch (e: StopException) {
-                setStatus("Stopped.")
+                RunLog.add("Stopped by owner")
+                setStatus("Stopped.", 3000)
             } catch (e: Exception) {
-                setStatus("Problem: ${e.message}")
+                RunLog.add("ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                setStatus("Problem: ${e.message}\n(Full details: VoiceDive app → Last run log)")
                 speak("Sorry, something went wrong.")
             } finally {
+                RunLog.add("Total time: ${(SystemClock.uptimeMillis() - started) / 100 / 10.0}s")
+                Prefs.saveLog(this, RunLog.text())
                 running = false
                 refreshButtons()
             }
         }
     }
 
+    private fun pendingQuestionFree(goal: String) = !goal.contains("(You asked:")
+
+    private fun runAgent(goal: String) {
+        if (Prefs.apiKey(this).isBlank()) {
+            throw Exception("Add your Gemini key in the VoiceDive app first.")
+        }
+        agentLoop(goal, Gemini(Prefs.apiKey(this), Prefs.model(this)))
+    }
+
+    private fun finish(msg: String) {
+        RunLog.add("Done: $msg")
+        setStatus(msg, 6000)
+        speak(msg)
+    }
+
     private fun sleepC(ms: Long) {
         var left = ms
         while (left > 0) {
             if (cancel) throw StopException()
-            val s = min(200L, left)
+            val s = min(100L, left)
             Thread.sleep(s)
             left -= s
         }
     }
 
+    /** Wait until the screen stops changing (or 2.5 s), instead of a fixed pause. */
+    private fun waitSettle() {
+        val start = SystemClock.uptimeMillis()
+        sleepC(250)
+        while (SystemClock.uptimeMillis() - start < 2500) {
+            if (SystemClock.uptimeMillis() - lastEventAt > 350) return
+            sleepC(80)
+        }
+    }
+
     private fun agentLoop(goal: String, gemini: Gemini) {
         val history = ArrayList<String>()
-        setStatus("Working on it…")
-        for (step in 1..MAX_STEPS) {
+        for (call in 1..MAX_CALLS) {
             if (cancel) throw StopException()
             val shot = takeShot()
-            val els = collectElements()
+            var els = collectElements()
             val prompt = buildString {
-                append("Goal: ").append(goal).append("\n\nSteps so far:\n")
-                if (history.isEmpty()) append("(none)\n") else history.takeLast(12).forEach { append(it).append('\n') }
+                append("Goal: ").append(goal).append("\n\nDone so far:\n")
+                if (history.isEmpty()) append("(nothing yet)\n") else history.takeLast(14).forEach { append(it).append('\n') }
                 append("\nScreen: ${shot.w}x${shot.h} screenshot pixels. Current app: ")
                 append(rootInActiveWindow?.packageName ?: "unknown").append('\n')
                 if (shot.b64 == null) append("(screenshot unavailable, use the element list)\n")
@@ -425,53 +518,93 @@ Rules:
                 els.forEach { append(describe(it, shot.scale)).append('\n') }
             }
 
+            val t0 = SystemClock.uptimeMillis()
             val reply = ask(gemini, prompt, shot.b64)
+            RunLog.add("Gemini #$call (${(SystemClock.uptimeMillis() - t0) / 100 / 10.0}s): ${reply.take(400)}")
+
             val j = try {
                 parseJson(reply)
             } catch (e: Exception) {
-                history.add("$step. (unreadable reply, ignored)")
+                history.add("(previous reply was not valid JSON)")
                 continue
             }
-            val action = j.optString("action").lowercase().trim()
             val say = j.optString("say").trim()
-            val target = els.firstOrNull { it.id == j.optInt("id", -1) }
             if (say.isNotBlank()) setStatus(say)
 
-            if (action == "done") {
-                val m = say.ifBlank { "Done." }
-                setStatus(m); speak(m)
-                return
-            }
-            if (action == "ask_user") {
-                val q = say.ifBlank { "I need a bit more detail." }
-                pendingQuestion = Pair(goal, q)
-                setStatus("$q\n(Tap 🎤 to answer)")
-                speak(q)
-                return
-            }
+            val actions = j.optJSONArray("actions") ?: JSONArray().put(j)
+            var screenChanged = false
+            var stoppedEarly = false
 
-            val what = describeAction(action, j, target)
-            if (needsConfirm(action, j, target)) {
-                if (!confirm("Allow this? ${say.ifBlank { what }}")) {
-                    if (cancel) throw StopException()
-                    setStatus("Okay, I stopped before: $what")
-                    speak("Okay, I won't do that.")
+            for (i in 0 until min(actions.length(), MAX_ACTIONS_PER_CALL)) {
+                if (cancel) throw StopException()
+                val a = actions.optJSONObject(i) ?: continue
+                val act = a.optString("do").ifBlank { a.optString("action") }.lowercase().trim()
+
+                if (act == "done") {
+                    finish(a.optString("say").ifBlank { say.ifBlank { "Done." } })
                     return
+                }
+                if (act == "ask_user") {
+                    val q = a.optString("say").ifBlank { say.ifBlank { "I need a bit more detail." } }
+                    pendingQuestion = Pair(goal, q)
+                    RunLog.add("Asked: $q")
+                    setStatus("$q\n(Tap 🎤 to answer)")
+                    speak(q)
+                    return
+                }
+
+                // Find the element this action refers to.
+                var target: Element? = null
+                if (a.has("id") && !screenChanged) target = els.firstOrNull { it.id == a.optInt("id", -1) }
+                val label = a.optString("label").trim()
+                if (target == null && label.isNotEmpty()) {
+                    if (screenChanged) els = collectElements()
+                    target = findByLabel(els, label)
+                }
+                val needsTarget = (act == "tap" || act == "long_press") && !a.has("x")
+                if (needsTarget && target == null) {
+                    history.add("Could not find \"${label.ifEmpty { a.optString("id") }}\" on screen; stopped that plan.")
+                    stoppedEarly = true
+                    break
+                }
+
+                val what = describeAction(act, a, target)
+                if (needsConfirm(act, a, target)) {
+                    if (!confirm("Allow this?\n${what}")) {
+                        if (cancel) throw StopException()
+                        RunLog.add("Owner said no to: $what")
+                        finish("Okay, I stopped before that step.")
+                        return
+                    }
+                }
+
+                val result = try {
+                    execute(act, a, target, shot.scale)
+                } catch (e: StopException) {
+                    throw e
+                } catch (e: Exception) {
+                    "failed: ${e.message}"
+                }
+                history.add("${history.size + 1}. $what -> $result")
+                RunLog.add("Did: $what -> $result")
+                if (result.startsWith("failed") || result.startsWith("no ") || result.startsWith("unknown")) {
+                    stoppedEarly = true
+                    break
+                }
+                if (act in SCREEN_CHANGERS || (act == "type" && a.optBoolean("submit"))) {
+                    waitSettle()
+                    screenChanged = true
+                } else {
+                    sleepC(150)
                 }
             }
 
-            val result = try {
-                execute(action, j, target, shot.scale)
-            } catch (e: StopException) {
-                throw e
-            } catch (e: Exception) {
-                "failed: ${e.message}"
+            if (j.optBoolean("finish") && !stoppedEarly) {
+                finish(say.ifBlank { "Done." })
+                return
             }
-            history.add("$step. $what -> $result")
-            sleepC(1200)
         }
-        setStatus("I stopped after $MAX_STEPS steps.")
-        speak("I stopped after $MAX_STEPS steps.")
+        finish("I couldn't finish that in time. Try saying it more simply.")
     }
 
     private fun ask(g: Gemini, prompt: String, b64: String?): String {
@@ -480,11 +613,14 @@ Rules:
             try {
                 return g.generate(SYSTEM, prompt, b64)
             } catch (e: RateLimitException) {
-                setStatus("Free limit hit, waiting ${e.waitSeconds}s…")
-                sleepC(e.waitSeconds * 1000L)
+                RunLog.add("Free limit hit, waiting ${e.waitSeconds}s")
+                for (left in e.waitSeconds downTo 1) {
+                    setStatus("Gemini free limit reached. Waiting ${left}s…")
+                    sleepC(1000)
+                }
             }
         }
-        throw Exception("Gemini free limit reached. Try again in a minute.")
+        throw Exception("Gemini's free limit is used up for now. Try again in a minute.")
     }
 
     private fun parseJson(text: String): JSONObject {
@@ -493,10 +629,17 @@ Rules:
         return JSONObject(text.substring(s, e + 1))
     }
 
-    private fun needsConfirm(action: String, j: JSONObject, target: Element?): Boolean {
-        if (j.optBoolean("risky")) return true
+    private fun findByLabel(els: List<Element>, label: String): Element? {
+        val q = label.lowercase()
+        val exact = els.filter { it.label.lowercase() == q }
+        val pool = exact.ifEmpty { els.filter { it.label.lowercase().contains(q) } }
+        return pool.firstOrNull { it.node.isClickable || it.node.isEditable } ?: pool.firstOrNull()
+    }
+
+    private fun needsConfirm(action: String, a: JSONObject, target: Element?): Boolean {
+        if (a.optBoolean("risky")) return true
         val acting = action == "tap" || action == "long_press" || action == "enter" ||
-            (action == "type" && j.optBoolean("submit"))
+            (action == "type" && a.optBoolean("submit"))
         return acting && target != null && RISKY.containsMatchIn(target.label)
     }
 
@@ -509,7 +652,7 @@ Rules:
             statusView.visibility = View.VISIBLE
             confirmRow.visibility = View.VISIBLE
         }
-        speak(question)
+        speak(question.replace('\n', ' '))
         var waited = 0
         while (!latch.await(250, TimeUnit.MILLISECONDS)) {
             if (cancel) break
@@ -532,9 +675,15 @@ Rules:
         val b = wm.currentWindowMetrics.bounds
         val sw = b.width()
         val sh = b.height()
+        // Hide our own bar and glow so they don't cover what the model needs to see.
+        onMain {
+            bar?.visibility = View.INVISIBLE
+            glow?.visibility = View.INVISIBLE
+        }
         val latch = CountDownLatch(1)
         var bmp: Bitmap? = null
         try {
+            Thread.sleep(60)
             takeScreenshot(Display.DEFAULT_DISPLAY, shotExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(r: AccessibilityService.ScreenshotResult) {
@@ -552,14 +701,19 @@ Rules:
                         latch.countDown()
                     }
                 })
-            latch.await(5, TimeUnit.SECONDS)
+            latch.await(4, TimeUnit.SECONDS)
         } catch (e: Exception) {
+        } finally {
+            onMain {
+                bar?.visibility = View.VISIBLE
+                glow?.visibility = View.VISIBLE
+            }
         }
 
         val src = bmp
         val w0 = src?.width ?: sw
         val h0 = src?.height ?: sh
-        val f = min(1f, 1024f / max(w0, h0))
+        val f = min(1f, 896f / max(w0, h0))
         val outW = max(1, (w0 * f).toInt())
         val outH = max(1, (h0 * f).toInt())
         val scale = sw.toFloat() / outW
@@ -567,7 +721,7 @@ Rules:
 
         val scaled = Bitmap.createScaledBitmap(src, outW, outH, true)
         val bos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 60, bos)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 55, bos)
         if (scaled !== src) scaled.recycle()
         src.recycle()
         return Shot(Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP), scale, outW, outH)
@@ -582,7 +736,7 @@ Rules:
         }.ifEmpty { listOfNotNull(rootInActiveWindow) }
 
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
-            if (out.size >= 150 || depth > 40 || !n.isVisibleToUser) return
+            if (out.size >= 120 || depth > 40 || !n.isVisibleToUser) return
             val r = Rect()
             n.getBoundsInScreen(r)
             val label = listOf(n.text, n.contentDescription, n.hintText)
@@ -610,66 +764,83 @@ Rules:
             if (e.label.isNotEmpty()) append(" \"${e.label}\"")
             append(" @($cx,$cy)")
             if (n.isEditable) append(" editable")
+            if (n.isFocused) append(" focused")
             if (n.isClickable) append(" clickable")
             if (n.isScrollable) append(" scrollable")
             if (n.isCheckable) append(if (n.isChecked) " checked" else " unchecked")
         }
     }
 
-    private fun describeAction(action: String, j: JSONObject, target: Element?): String = buildString {
+    private fun describeAction(action: String, a: JSONObject, target: Element?): String = buildString {
         append(action)
-        if (target != null) append(" [${target.id}] \"${target.label}\"")
-        j.optString("text").takeIf { it.isNotBlank() }?.let { append(" text=\"$it\"") }
-        j.optString("direction").takeIf { it.isNotBlank() }?.let { append(" $it") }
-        j.optString("app").takeIf { it.isNotBlank() }?.let { append(" \"$it\"") }
-        if (target == null && j.has("x")) append(" at (${j.optInt("x")},${j.optInt("y")})")
+        if (target != null) append(" \"${target.label.ifEmpty { "#" + target.id }}\"")
+        a.optString("text").takeIf { it.isNotBlank() }?.let { append(" \"$it\"") }
+        a.optString("query").takeIf { it.isNotBlank() }?.let { append(" \"$it\"") }
+        a.optString("url").takeIf { it.isNotBlank() }?.let { append(" $it") }
+        a.optString("direction").takeIf { it.isNotBlank() }?.let { append(" $it") }
+        a.optString("app").takeIf { it.isNotBlank() }?.let { append(" $it") }
+        if (target == null && a.has("x")) append(" at (${a.optInt("x")},${a.optInt("y")})")
     }
 
     // ---------------------------------------------------------------- acting
 
-    private fun execute(action: String, j: JSONObject, target: Element?, scale: Float): String {
+    private fun execute(action: String, a: JSONObject, target: Element?, scale: Float): String {
         return when (action) {
             "tap" -> when {
                 target != null -> clickNode(target)
-                else -> point(j, scale)?.let { if (tapAt(it.x, it.y, 60)) "tapped" else "tap failed" }
+                else -> point(a, scale)?.let { if (tapAt(it.x, it.y, 60)) "tapped" else "failed: tap" }
                     ?: "no target given"
             }
-            "long_press" -> when {
-                target != null && target.node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) -> "long-pressed"
-                target != null -> if (tapAt(target.rect.exactCenterX(), target.rect.exactCenterY(), 800)) "long-pressed" else "failed"
-                else -> point(j, scale)?.let { if (tapAt(it.x, it.y, 800)) "long-pressed" else "failed" }
-                    ?: "no target given"
+            "long_press" -> {
+                val p = target?.let { PointF(it.rect.exactCenterX(), it.rect.exactCenterY()) } ?: point(a, scale)
+                    ?: return "no target given"
+                if (tapAt(p.x, p.y, 800)) "long-pressed" else "failed: long press"
             }
-            "type" -> typeText(target, j.optString("text"), j.optBoolean("submit"))
+            "type" -> typeText(target, a.optString("text"), a.optBoolean("submit"))
             "enter" -> pressEnter()
-            "scroll" -> scroll(target, j.optString("direction", "down").lowercase())
+            "scroll" -> scroll(target, a.optString("direction", "down").lowercase())
             "swipe" -> {
-                val a = point(j, scale) ?: return "no start point"
-                if (!j.has("x2") || !j.has("y2")) return "no end point"
-                val x2 = j.optDouble("x2").toFloat() * scale
-                val y2 = j.optDouble("y2").toFloat() * scale
-                if (swipe(a.x, a.y, x2, y2)) "swiped" else "swipe failed"
+                val p = point(a, scale) ?: return "no start point"
+                if (!a.has("x2") || !a.has("y2")) return "no end point"
+                val x2 = a.optDouble("x2").toFloat() * scale
+                val y2 = a.optDouble("y2").toFloat() * scale
+                if (swipe(p.x, p.y, x2, y2)) "swiped" else "failed: swipe"
             }
             "back" -> { performGlobalAction(GLOBAL_ACTION_BACK); "went back" }
             "home" -> { performGlobalAction(GLOBAL_ACTION_HOME); "went home" }
             "recents" -> { performGlobalAction(GLOBAL_ACTION_RECENTS); "opened recent apps" }
             "notifications" -> { performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); "opened notifications" }
-            "open_app" -> openApp(j.optString("app"))
+            "open_app" -> {
+                val app = Apps.find(this, a.optString("app"))
+                    ?: return "no app called \"${a.optString("app")}\". Installed: " +
+                        Apps.list(this).joinToString(", ") { it.first }.take(500)
+                if (Apps.launch(this, app.second)) "opened ${app.first}" else "failed: couldn't open ${app.first}"
+            }
+            "web_search" -> {
+                val q = a.optString("query").ifBlank { a.optString("text") }
+                if (q.isBlank()) "no query given"
+                else if (Apps.webSearch(this, q, null)) "searched \"$q\"" else "failed: no browser"
+            }
+            "open_url" -> {
+                val u = a.optString("url")
+                if (u.isBlank()) "no url given" else if (Apps.view(this, u, null)) "opened $u" else "failed: can't open link"
+            }
             "wait" -> { sleepC(2000); "waited" }
             else -> "unknown action '$action'"
         }
     }
 
-    private fun point(j: JSONObject, scale: Float): PointF? {
-        if (!j.has("x") || !j.has("y")) return null
-        return PointF(j.optDouble("x").toFloat() * scale, j.optDouble("y").toFloat() * scale)
+    private fun point(a: JSONObject, scale: Float): PointF? {
+        if (!a.has("x") || !a.has("y")) return null
+        return PointF(a.optDouble("x").toFloat() * scale, a.optDouble("y").toFloat() * scale)
     }
 
     private fun clickNode(e: Element): String {
+        main.post { glow?.showTap(e.rect.exactCenterX(), e.rect.exactCenterY()) }
         var n: AccessibilityNodeInfo? = e.node
         while (n != null && !n.isClickable) n = n.parent
-        if (n != null && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "tapped [${e.id}]"
-        return if (tapAt(e.rect.exactCenterX(), e.rect.exactCenterY(), 60)) "tapped [${e.id}] by touch" else "tap failed"
+        if (n != null && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "tapped"
+        return if (tapAt(e.rect.exactCenterX(), e.rect.exactCenterY(), 60)) "tapped (by touch)" else "failed: tap"
     }
 
     private fun typeText(target: Element?, text: String, submit: Boolean): String {
@@ -677,18 +848,23 @@ Rules:
         if (node == null || !node.isEditable) {
             if (target != null) {
                 clickNode(target)
-                sleepC(500)
+                sleepC(400)
             }
             node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }
+        if (node == null || !node.isEditable) {
+            // Some apps open a search screen first; give it a moment and look again.
+            sleepC(500)
+            node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: collectElements().firstOrNull { it.node.isEditable }?.node
         }
         if (node == null || !node.isEditable) return "no editable text field found"
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (!ok) return "typing failed"
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return "failed: typing"
         if (submit) {
-            sleepC(300)
+            sleepC(200)
             return "typed, " + pressEnter()
         }
         return "typed"
@@ -697,16 +873,16 @@ Rules:
     private fun pressEnter(): String {
         val n = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return "no focused text field"
         val ok = n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-        return if (ok) "pressed enter" else "enter failed"
+        return if (ok) "pressed enter" else "failed: enter"
     }
 
     private fun scroll(target: Element?, dir: String): String {
         var n: AccessibilityNodeInfo? = target?.node
         while (n != null && !n.isScrollable) n = n.parent
         if (n != null) {
-            val a = if (dir == "down" || dir == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            val act = if (dir == "down" || dir == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
             else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            if (n.performAction(a)) return "scrolled $dir"
+            if (n.performAction(act)) return "scrolled $dir"
         }
         val b = wm.currentWindowMetrics.bounds
         val cx = b.width() / 2f
@@ -719,14 +895,16 @@ Rules:
             "right" -> swipe(cx + dx, cy, cx - dx, cy)
             else -> swipe(cx, cy + dy, cx, cy - dy)
         }
-        return if (ok) "scrolled $dir" else "scroll failed"
+        return if (ok) "scrolled $dir" else "failed: scroll"
     }
 
-    private fun tapAt(x: Float, y: Float, duration: Long): Boolean =
-        gesture(Path().apply { moveTo(x, y) }, duration)
+    private fun tapAt(x: Float, y: Float, duration: Long): Boolean {
+        main.post { glow?.showTap(x, y) }
+        return gesture(Path().apply { moveTo(x, y) }, duration)
+    }
 
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): Boolean =
-        gesture(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 350)
+        gesture(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 300)
 
     private fun gesture(path: Path, duration: Long): Boolean {
         val g = GestureDescription.Builder()
@@ -734,36 +912,23 @@ Rules:
             .build()
         val latch = CountDownLatch(1)
         var ok = false
-        val sent = dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                ok = true
-                latch.countDown()
-            }
+        barPassThrough(true)
+        try {
+            val sent = dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    ok = true
+                    latch.countDown()
+                }
 
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                latch.countDown()
-            }
-        }, null)
-        if (!sent) return false
-        latch.await(3, TimeUnit.SECONDS)
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    latch.countDown()
+                }
+            }, null)
+            if (!sent) return false
+            latch.await(3, TimeUnit.SECONDS)
+        } finally {
+            barPassThrough(false)
+        }
         return ok
-    }
-
-    private fun openApp(name: String): String {
-        val q = name.lowercase().trim()
-        if (q.isEmpty()) return "no app name given"
-        val pm = packageManager
-        val apps = pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
-        ).map { Pair(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
-        val hit = apps.firstOrNull { it.first.lowercase() == q }
-            ?: apps.firstOrNull { it.first.lowercase().contains(q) }
-            ?: apps.firstOrNull { it.first.length >= 3 && q.contains(it.first.lowercase()) }
-            ?: return "no app called \"$name\". Installed: " + apps.joinToString(", ") { it.first }.take(600)
-        val launch = pm.getLaunchIntentForPackage(hit.second) ?: return "can't open ${hit.first}"
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(launch)
-        sleepC(1500)
-        return "opened ${hit.first}"
     }
 }

@@ -7,11 +7,13 @@ OpenAI Skydive, inspired by the open-source [Freefall](https://github.com/walidb
 
 ## How it works
 
-- An Android **accessibility service** shows a floating 🎤 bubble on every screen.
+- An Android **accessibility service** shows a 🎤 bar at the bottom of every screen.
 - You tap it and speak. Android's speech engine turns your voice into text.
-- Each step, VoiceDive takes a screenshot, reads the list of buttons and text fields,
-  and asks **Gemini** for one next action (tap, type, scroll, open app, back…).
-- It carries the action out, then looks again, up to 25 steps.
+- Common requests (open an app, search, weather, YouTube, alarm, timer, settings, directions)
+  run **instantly** with no AI call.
+- Anything else: VoiceDive takes a screenshot, reads the list of buttons and text fields,
+  and asks **Gemini** for a short plan (a few taps/typing steps), carries it out, and looks again.
+- The screen edge glows while it works, and a ring shows where it taps.
 - Before anything that sends, deletes, pays, buys, posts or calls, it shows **Yes / No** and waits.
 - Stop any time with **■ Stop** or **Volume Down**.
 
@@ -24,11 +26,16 @@ OpenAI Skydive, inspired by the open-source [Freefall](https://github.com/walidb
    If it's greyed out: App info → ⋮ → **Allow restricted settings**, then try again.
 5. Tap **Don't restrict battery**, and in App info → Battery allow background activity / auto-launch.
 
+See [CHANGELOG.md](CHANGELOG.md) for versions and [ROADMAP.md](ROADMAP.md) for what's next.
+
 ## Code
 
 | File | What it does |
 |---|---|
 | `app/src/main/java/com/voicedive/app/AgentService.kt` | Floating mic, voice, screenshot, screen reading, the agent loop, the safety check, taps/typing |
+| `app/src/main/java/com/voicedive/app/Shortcuts.kt` | Instant no-AI shortcuts |
+| `app/src/main/java/com/voicedive/app/Apps.kt` | Finding/launching apps and links |
+| `app/src/main/java/com/voicedive/app/GlowView.kt` | Edge glow and tap ring |
 | `app/src/main/java/com/voicedive/app/Gemini.kt` | Talks to the Gemini API |
 | `app/src/main/java/com/voicedive/app/MainActivity.kt` | Setup screen |
 | `.github/workflows/build.yml` | Builds the APK on every push and publishes it as a release |

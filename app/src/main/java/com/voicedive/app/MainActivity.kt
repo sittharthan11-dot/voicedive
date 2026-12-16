@@ -2,6 +2,8 @@ package com.voicedive.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -31,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var testText: TextView
     private lateinit var taskEdit: EditText
     private lateinit var col: LinearLayout
+    private lateinit var logText: TextView
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -55,6 +58,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Prefs.migrate(this)
         col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(40))
@@ -78,7 +82,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(Prefs.apiKey(this@MainActivity))
         }.also { col.addView(it) }
-        note("Model (leave as is unless the test below says otherwise):")
+        note("Model: gemini-3.5-flash-lite is fastest. Use gemini-3.8-flash for harder tasks (slower). If the test says the model isn't found, use one it lists.")
         modelEdit = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT
             setText(Prefs.model(this@MainActivity))
@@ -107,12 +111,31 @@ class MainActivity : Activity() {
         button("Don't restrict battery") { askBattery() }
 
         heading("Try it")
-        note("Tap the floating 🎤 bubble on any screen and say what you want, for example \"open YouTube and search lo-fi music\". To stop: tap ■ Stop or press Volume Down.\n\nOr type a task here:")
+        note("Tap the 🎤 at the bottom of any screen and say what you want.\n\nInstant (no AI needed): \"open WhatsApp\", \"what's the weather\", \"play lo-fi music on YouTube\", \"search best biryani near me\", \"set an alarm for 6:30 am\", \"set a timer for 10 minutes\", \"open Wi-Fi settings\", \"navigate to Chennai airport\".\n\nAnything else goes to Gemini, e.g. \"open YouTube, search lo-fi music and play the first video\".\n\nTo stop: tap ■ Stop or press Volume Down.\n\nOr type a task here:")
         taskEdit = EditText(this).apply {
             hint = "e.g. open Chrome and search today's weather"
             inputType = InputType.TYPE_CLASS_TEXT
         }.also { col.addView(it) }
         button("Run task") { runTyped() }
+
+        heading("Last run log")
+        note("If something goes wrong, open this and copy it to share.")
+        logText = TextView(this).apply {
+            textSize = 12f
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+            visibility = View.GONE
+        }
+        button("Show / hide log") {
+            logText.text = Prefs.lastLog(this).ifBlank { "(no runs yet)" }
+            logText.visibility = if (logText.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        button("Copy log") {
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(ClipData.newPlainText("VoiceDive log", Prefs.lastLog(this)))
+            Toast.makeText(this, "Log copied", Toast.LENGTH_SHORT).show()
+        }
+        col.addView(logText)
     }
 
     override fun onResume() {

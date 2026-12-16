@@ -7,11 +7,38 @@ import java.net.URL
 
 class RateLimitException(val waitSeconds: Int) : Exception("Gemini free limit reached")
 
+class GeminiHttpException(val code: Int, message: String) : Exception(message)
+
 /** Minimal Gemini REST client (no extra libraries). */
 class Gemini(private val apiKey: String, private val model: String) {
+    companion object {
+        /** Set if the chosen model rejects our thinking setting, so we stop sending it. */
+        @Volatile
+        var thinkingUnsupported = false
+    }
+
     private val base = "https://generativelanguage.googleapis.com/v1beta"
 
+    /** Lowest thinking level each model accepts: less thinking = faster answers. */
+    private fun thinkingLevel(): String? = when {
+        thinkingUnsupported -> null
+        model.contains("3.8-flash") -> "low"
+        model.startsWith("gemini-3") -> "minimal"
+        else -> null
+    }
+
     fun generate(system: String, text: String, jpegBase64: String?): String {
+        return try {
+            generateOnce(system, text, jpegBase64, thinkingLevel())
+        } catch (e: GeminiHttpException) {
+            if (e.code == 400 && !thinkingUnsupported && (e.message ?: "").contains("thinking", ignoreCase = true)) {
+                thinkingUnsupported = true
+                generateOnce(system, text, jpegBase64, null)
+            } else throw e
+        }
+    }
+
+    private fun generateOnce(system: String, text: String, jpegBase64: String?, level: String?): String {
         val parts = JSONArray().put(JSONObject().put("text", text))
         if (jpegBase64 != null) {
             parts.put(
@@ -21,19 +48,18 @@ class Gemini(private val apiKey: String, private val model: String) {
                 )
             )
         }
+        val gen = JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2)
+        if (level != null) gen.put("thinkingConfig", JSONObject().put("thinkingLevel", level))
         val body = JSONObject()
             .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put(
-                "generationConfig",
-                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2)
-            )
+            .put("generationConfig", gen)
 
         val res = request("POST", "$base/models/$model:generateContent", body.toString())
         val cands = res.optJSONArray("candidates")
             ?: throw Exception("No answer from Gemini: ${res.toString().take(200)}")
         val p = cands.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts")
-            ?: throw Exception("Empty answer from Gemini")
+            ?: throw Exception("Empty answer from Gemini (finish: ${cands.getJSONObject(0).optString("finishReason")})")
         val sb = StringBuilder()
         for (i in 0 until p.length()) {
             val o = p.getJSONObject(i)
@@ -64,7 +90,7 @@ class Gemini(private val apiKey: String, private val model: String) {
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val txt = stream?.bufferedReader()?.use { it.readText() } ?: ""
             if (code == 429) throw RateLimitException(retrySeconds(txt))
-            if (code !in 200..299) throw Exception("Gemini error $code: ${errorMessage(txt)}")
+            if (code !in 200..299) throw GeminiHttpException(code, "Gemini error $code: ${errorMessage(txt)}")
             return JSONObject(txt)
         } finally {
             c.disconnect()
@@ -73,9 +99,9 @@ class Gemini(private val apiKey: String, private val model: String) {
 
     private fun errorMessage(txt: String): String =
         try {
-            JSONObject(txt).getJSONObject("error").optString("message", txt).take(200)
+            JSONObject(txt).getJSONObject("error").optString("message", txt).take(300)
         } catch (e: Exception) {
-            txt.take(200)
+            txt.take(300)
         }
 
     private fun retrySeconds(txt: String): Int {
