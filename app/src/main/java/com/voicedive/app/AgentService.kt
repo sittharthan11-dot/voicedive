@@ -177,6 +177,10 @@ Rules:
 
     override fun onUnbind(intent: Intent?): Boolean {
         Prefs.addServiceEvent(this, "system unbound screen control")
+        if (lastShotAt > 0 && SystemClock.uptimeMillis() - lastShotAt < 6000 && Prefs.screenshots(this)) {
+            Prefs.setScreenshots(this, false)
+            Prefs.addServiceEvent(this, "stopped right after a screenshot -> screenshots turned OFF on this device")
+        }
         return super.onUnbind(intent)
     }
 
@@ -750,10 +754,19 @@ Rules:
 
     // ---------------------------------------------------------------- seeing
 
+    @Volatile private var lastShotAt = 0L
+
     private fun takeShot(): Shot {
         val b = wm.currentWindowMetrics.bounds
         val sw = b.width()
         val sh = b.height()
+        if (!Prefs.screenshots(this)) {
+            // Screen-reading only (no picture). Needed on ColorOS 17, which stops apps that capture the screen.
+            val f = min(1f, 896f / max(sw, sh))
+            val outW = max(1, (sw * f).toInt())
+            return Shot(null, sw.toFloat() / outW, outW, max(1, (sh * f).toInt()))
+        }
+        lastShotAt = SystemClock.uptimeMillis()
         // Hide our own bar and glow so they don't cover what the model needs to see.
         onMain {
             bar?.visibility = View.INVISIBLE

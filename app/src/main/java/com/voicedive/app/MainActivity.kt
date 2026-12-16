@@ -450,6 +450,14 @@ class MainActivity : Activity() {
             speakToggle.text = if (on) "🔊 Speak replies: on" else "🔇 Speak replies: off"
         }
         row(b, speakToggle)
+        lateinit var shotToggle: TextView
+        shotToggle = button(if (Prefs.screenshots(this)) "📷 Screenshots to Gemini: on" else "📷 Screenshots to Gemini: off", KEYC) {
+            val on = !Prefs.screenshots(this)
+            Prefs.setScreenshots(this, on)
+            shotToggle.text = if (on) "📷 Screenshots to Gemini: on" else "📷 Screenshots to Gemini: off"
+        }
+        row(b, shotToggle)
+        text(b, "Turn screenshots off on phones that switch VoiceDive off (ColorOS 17). It then reads the screen's text and buttons instead of a picture.", 12f, MUTED)
         val testText = TextView(this)
         row(b, button("Save and test key", GOOD) {
             Prefs.save(this, keyEdit.text.toString(), modelEdit.text.toString(), Prefs.speak(this))

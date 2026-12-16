@@ -28,6 +28,25 @@ class Gemini(private val apiKey: String, private val model: String) {
     }
 
     fun generate(system: String, text: String, jpegBase64: String?): String {
+        // Busy/overloaded (5xx): wait and retry a couple of times before giving up.
+        var wait = 1500L
+        for (attempt in 1..3) {
+            try {
+                return generateThinkingSafe(system, text, jpegBase64)
+            } catch (e: GeminiHttpException) {
+                if (e.code < 500 || attempt == 3) {
+                    if (e.code >= 500) throw Exception("Gemini is busy right now (error ${e.code}). Try again in a minute.")
+                    throw e
+                }
+                RunLog.add("Gemini busy (${e.code}), retrying in ${wait / 1000.0}s")
+                Thread.sleep(wait)
+                wait *= 2
+            }
+        }
+        throw Exception("Gemini is busy right now. Try again in a minute.")
+    }
+
+    private fun generateThinkingSafe(system: String, text: String, jpegBase64: String?): String {
         return try {
             generateOnce(system, text, jpegBase64, thinkingLevel())
         } catch (e: GeminiHttpException) {

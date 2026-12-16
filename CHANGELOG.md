@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4 (build 8)
+Find X9 logs: each time, the system switched screen control off ~2 s after VoiceDive took a
+screenshot for Gemini (tab on ColorOS 16 is fine).
+- "Screenshots to Gemini" setting. When off, VoiceDive reads the screen's text and buttons only.
+- Automatic: if the system stops VoiceDive within 6 s of a screenshot, screenshots are switched
+  off on that device and it's noted in the history.
+- Gemini "busy" errors (503 etc.) are retried twice with a short wait.
+
 ## 0.4.3 (build 7)
 Find X9 log: "screen control started" then "system unbound" 3 s later, no crash. The system is
 switching it off on purpose.
