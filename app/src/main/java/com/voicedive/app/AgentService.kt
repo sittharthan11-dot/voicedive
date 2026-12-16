@@ -70,7 +70,8 @@ class AgentService : AccessibilityService() {
 
         private val SCREEN_CHANGERS = setOf(
             "tap", "long_press", "enter", "back", "home", "recents", "notifications",
-            "open_app", "open_url", "web_search", "scroll", "swipe", "set_alarm", "set_timer", "save_note"
+            "open_app", "open_url", "web_search", "scroll", "swipe", "set_alarm", "set_timer", "save_note",
+            "screenshot", "set_progress", "media"
         )
 
         private const val SYSTEM = """You operate an Android tablet for its owner, quickly and carefully.
@@ -88,8 +89,12 @@ Each action is an object with "do" set to one of:
  "swipe": "x","y","x2","y2"
  "back", "home", "recents", "notifications"
  "open_app": "app" (app name) - fastest way to start an app
- "web_search": "query" - opens a Google search in the browser
- "open_url": "url"
+ "web_search": "query", optional "browser" (e.g. "Brave") - opens a Google search (in the browser already open if any)
+ "open_url": "url", optional "browser"
+ "screenshot": takes a screenshot (saved to Photos)
+ "paste": pastes the clipboard into the focused field (or "id")
+ "set_progress": "id" of a slider/seek bar, "percent" 0-100 - e.g. jump to a point in a video
+ "media": "key" play_pause|play|pause|next|previous|forward|rewind - controls whatever is playing
  "set_alarm": "hour" (0-23), "minute", optional "label" - sets the alarm directly
  "set_timer": "seconds" - starts a timer directly
  "save_note": "title", "text" - saves text as a note (Google Keep or another notes app); use it to collect information
@@ -105,6 +110,9 @@ Rules:
 - Time pickers, number wheels and sliders are hard to operate: if you meet one, use ask_user instead of saving a wrong value. Never press Save/Done on a form unless every field shows the value the owner asked for.
 - Never type passwords, card numbers, PINs or one-time codes: use ask_user so the owner does that part.
 - If something did not work, try a different way. NEVER repeat the exact same action on the same screen: if a tap didn't change anything, scroll, go back, wait for loading, or pick another element.
+- Don't ask the owner to do something you have a tool for (screenshots, copy, paste, notes, media, seeking).
+- To jump in a video: tap the video once to show its controls, then set_progress on the seek bar (percent = minute / total minutes * 100).
+- Use ask_user only for information you can't find, never just to confirm. Prefer finishing the task.
 - To gather information from pages, read the text in the element list (you don't need to open things twice), then put everything together with save_note.
 - Keep "say" under 12 words."""
     }
@@ -134,6 +142,7 @@ Rules:
     @Volatile private var confirmAnswer = false
     @Volatile private var lastEventAt = 0L
     private var pendingQuestion: Pair<String, String>? = null
+    private var pendingAt = 0L
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -246,11 +255,14 @@ Rules:
         // Bottom-centre bar.
         statusView = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 17f
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 1.15f)
-            setPadding(dp(20), dp(12), dp(20), dp(12))
-            background = rounded(0xF0202124.toInt(), 22)
+            textSize = 16f
+            gravity = Gravity.START
+            setLineSpacing(dp(3).toFloat(), 1.1f)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xCC15161B.toInt(), 0xF2202228.toInt())
+            ).apply { cornerRadius = dp(20).toFloat() }
             maxWidth = min((screenW * 0.9f).toInt(), dp(640))
             visibility = View.GONE
         }
@@ -349,17 +361,50 @@ Rules:
     }
 
     /** Shows text in the pill. hideAfterMs = 0 keeps it until replaced. */
+    private val feed = ArrayDeque<String>()
+
+    private fun renderFeed(): CharSequence {
+        val sb = android.text.SpannableStringBuilder()
+        feed.forEachIndexed { i, line ->
+            val start = sb.length
+            sb.append(line)
+            val newest = i == feed.size - 1
+            if (newest) {
+                sb.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, sb.length, 0)
+            } else {
+                sb.setSpan(android.text.style.ForegroundColorSpan(0x99FFFFFF.toInt()), start, sb.length, 0)
+                sb.setSpan(android.text.style.RelativeSizeSpan(0.85f), start, sb.length, 0)
+                sb.append("\n")
+            }
+        }
+        return sb
+    }
+
     private fun setStatus(s: String?, hideAfterMs: Long = 0) {
         main.post {
             if (!::statusView.isInitialized) return@post
             hideStatus?.let { main.removeCallbacks(it) }
             if (s.isNullOrBlank()) {
+                feed.clear()
                 statusView.visibility = View.GONE
             } else {
-                statusView.text = s
+                val last = feed.lastOrNull()
+                // Live speech and "Listening…" update in place instead of stacking up.
+                if (last != null && (last == "Listening…" || (last.startsWith("“") && s.startsWith("“")) ||
+                        last.startsWith("Gemini free limit") && s.startsWith("Gemini free limit"))) {
+                    feed.removeLast()
+                }
+                if (feed.lastOrNull() != s) feed.addLast(s)
+                while (feed.size > 3) feed.removeFirst()
+                statusView.text = renderFeed()
                 statusView.visibility = View.VISIBLE
                 if (hideAfterMs > 0) {
-                    val r = Runnable { if (!running && !listening) statusView.visibility = View.GONE }
+                    val r = Runnable {
+                        if (!running && !listening) {
+                            statusView.visibility = View.GONE
+                            feed.clear()
+                        }
+                    }
                     hideStatus = r
                     main.postDelayed(r, hideAfterMs)
                 }
@@ -520,8 +565,10 @@ Rules:
         }
         val q = pendingQuestion
         pendingQuestion = null
-        if (q != null) {
-            runTask("${q.first}\n(You asked: \"${q.second}\". The owner answered: \"$t\")")
+        // An answer to VoiceDive's question, unless it's old or clearly a new command.
+        if (q != null && SystemClock.uptimeMillis() - pendingAt < 90_000 && !Router.isNewCommand(this, t)) {
+            val base = q.first.substringBefore("\n(You asked:")
+            runTask("$base\n(You asked: \"${q.second}\". The owner answered: \"$t\")")
             return
         }
         setStatus("“$t”")
@@ -543,7 +590,7 @@ Rules:
         cancel = false
         refreshButtons()
         setStatus("“$goal”")
-        RunLog.clear()
+        RunLog.newTask()
         RunLog.add("Goal: $goal")
         val started = SystemClock.uptimeMillis()
         worker.execute {
@@ -692,6 +739,7 @@ Rules:
                 if (act == "ask_user") {
                     val q = a.optString("say").ifBlank { say.ifBlank { "I need a bit more detail." } }
                     pendingQuestion = Pair(goal, q)
+                    pendingAt = SystemClock.uptimeMillis()
                     RunLog.add("Asked: $q")
                     setStatus("$q\n(Tap 🎤 to answer)")
                     speak(q)
@@ -948,6 +996,7 @@ Rules:
             if (n.isClickable) append(" clickable")
             if (n.isScrollable) append(" scrollable")
             if (n.isCheckable) append(if (n.isChecked) " checked" else " unchecked")
+            n.rangeInfo?.let { r -> append(" slider ${r.current.toInt()}/${r.max.toInt()}") }
         }
     }
 
@@ -999,11 +1048,46 @@ Rules:
             "web_search" -> {
                 val q = a.optString("query").ifBlank { a.optString("text") }
                 if (q.isBlank()) "no query given"
-                else if (Apps.webSearch(this, q, null)) "searched \"$q\"" else "failed: no browser"
+                else if (Apps.webSearch(this, q, browserFor(a))) "searched \"$q\"" else "failed: no browser"
             }
             "open_url" -> {
                 val u = a.optString("url")
-                if (u.isBlank()) "no url given" else if (Apps.view(this, u, null)) "opened $u" else "failed: can't open link"
+                if (u.isBlank()) "no url given" else if (Apps.view(this, u, browserFor(a))) "opened $u" else "failed: can't open link"
+            }
+            "screenshot" -> {
+                if (performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)) "took a screenshot (saved to Photos)" else "failed: screenshot"
+            }
+            "paste" -> {
+                val n = target?.node?.takeIf { it.isEditable } ?: findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    ?: return "no text field to paste into"
+                if (n.performAction(AccessibilityNodeInfo.ACTION_PASTE)) "pasted" else "failed: paste"
+            }
+            "set_progress" -> {
+                val n = target?.node ?: return "no seek bar given (use its id)"
+                val r = n.rangeInfo ?: return "that element isn't a slider/seek bar"
+                val pct = a.optDouble("percent", -1.0)
+                val value = if (pct >= 0) r.min + (r.max - r.min) * (pct / 100.0).toFloat() else a.optDouble("value").toFloat()
+                val args = Bundle().apply {
+                    putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value.coerceIn(r.min, r.max))
+                }
+                if (n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)) "moved to $value"
+                else "failed: this seek bar can't be set directly; tap on it instead"
+            }
+            "media" -> {
+                val code = when (a.optString("key")) {
+                    "play_pause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+                    "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+                    "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                    "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    "forward" -> KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+                    "rewind" -> KeyEvent.KEYCODE_MEDIA_REWIND
+                    else -> return "unknown media key"
+                }
+                val am = getSystemService(android.media.AudioManager::class.java)
+                am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                "sent media ${a.optString("key")}"
             }
             "set_alarm" -> {
                 if (!a.has("hour")) return "no hour given"
@@ -1044,13 +1128,40 @@ Rules:
         }
     }
 
+    private val BROWSERS = setOf(
+        "com.android.chrome", "com.brave.browser", "org.mozilla.firefox", "com.microsoft.emmx",
+        "com.opera.browser", "com.heytap.browser", "com.coloros.browser", "com.sec.android.app.sbrowser",
+        "com.vivaldi.browser", "com.duckduckgo.mobile.android"
+    )
+
+    /** Which browser to use: the one named, else the browser already open, else the default. */
+    private fun browserFor(a: JSONObject): String? {
+        val named = a.optString("browser").ifBlank { a.optString("app") }
+        if (named.isNotBlank()) Apps.find(this, named)?.let { return it.second }
+        val current = rootInActiveWindow?.packageName?.toString()
+        return if (current != null && current in BROWSERS) current else null
+    }
+
     private fun point(a: JSONObject, scale: Float): PointF? {
         if (!a.has("x") || !a.has("y")) return null
         return PointF(a.optDouble("x").toFloat() * scale, a.optDouble("y").toFloat() * scale)
     }
 
+    private fun isWebContent(node: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (n != null && depth < 30) {
+            if (n.className?.toString()?.contains("WebView") == true) return true
+            n = n.parent
+            depth++
+        }
+        return false
+    }
+
     private fun clickNode(e: Element): String {
         main.post { glow?.showTap(e.rect.exactCenterX(), e.rect.exactCenterY()) }
+        // Web pages often ignore accessibility clicks: tap them like a finger.
+        if (isWebContent(e.node) && tapAt(e.rect.exactCenterX(), e.rect.exactCenterY(), 60)) return "tapped (touch, web page)"
         var n: AccessibilityNodeInfo? = e.node
         while (n != null && !n.isClickable) n = n.parent
         if (n != null && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "tapped"
@@ -1075,6 +1186,21 @@ Rules:
         if (node == null || !node.isEditable) return "no editable text field found"
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        // Type progressively so it looks (and behaves) like real typing; fields with suggestions react too.
+        if (text.length in 2..200) {
+            val steps = min(text.length, 40)
+            for (k in 1 until steps) {
+                if (cancel) throw StopException()
+                val part = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        text.substring(0, text.length * k / steps)
+                    )
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, part)
+                Thread.sleep(35)
+            }
         }
         if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return "failed: typing"
         if (submit) {

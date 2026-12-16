@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6 (build 10)
+Owner testing on tab + phone: answers to VoiceDive's questions piled up and swallowed new commands;
+the log lost earlier tasks; it asked the owner to take screenshots/seek videos; a tap on Chrome's
+"Images" was ignored; searches opened Chrome while in Brave; Flash-Lite was weak and often busy.
+- **Follow-up questions**: an answer only counts for 90 s, only one level deep, and anything that
+  sounds like a new command (projector, tab, open/play/search…) is treated as a new command.
+- **Activity log** kept across tasks and restarts (last ~300 lines), with results of every command.
+- **New tools**: `screenshot`, `paste`, `set_progress` (seek bars/sliders, e.g. jump to minute 30),
+  `media` (play/pause/next/previous/forward/rewind). Sliders show their position to Gemini.
+- **Web pages** get a real finger-tap instead of an accessibility click.
+- **Typing is visible**: text appears progressively, like a keyboard.
+- **Browser**: web searches stay in the browser you're using (or the one you name, e.g. Brave).
+- **Model**: standard is gemini-3.8-flash again; if it's busy, VoiceDive tries Flash-Lite once.
+- **Status bubble**: shows the last 3 updates, older ones dimmed, newest bold, on a shaded card.
+- Clearer message when the other device's VoiceDive is off.
+
 ## 0.5 (build 9)
 Owner logs: on the Find X9 (ColorOS 17) the system switches accessibility off ~2 s after ANY action
 (screenshot, scroll, opening an app), even with screenshots off. The tab (ColorOS 16) works but

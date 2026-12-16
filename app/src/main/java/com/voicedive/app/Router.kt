@@ -32,6 +32,15 @@ object Router {
     private fun peerWords(role: String) =
         if (role == "tab") "tab|tablet|pad|oppo pad|tabs" else "phone|mobile|cell|cell phone"
 
+    /** True if this sounds like a fresh command for the projector, the other device, a scene or a shortcut. */
+    fun isNewCommand(ctx: Context, text: String): Boolean {
+        val s = Shortcuts.normalize(text)
+        return SCENE.matches(s) || TvCommands.mentionsProjector(s) ||
+            peerRegex(peerWords(Prefs.otherRole(ctx))).containsMatchIn(s) ||
+            Shortcuts.match(ctx, text) != null ||
+            Regex("^(?:no[, ]+)?(?:open|launch|play|go to|search|turn|switch|start|show me|watch) ").containsMatchIn(s)
+    }
+
     /** True if this command only touches the projector, a scene or an instant shortcut (safe for links/NFC). */
     fun isSafeForLinks(ctx: Context, text: String): Boolean {
         val s = Shortcuts.normalize(text)
@@ -54,6 +63,7 @@ object Router {
                 RunLog.add("ERROR: ${e.message}")
                 "Problem: ${e.message}"
             }
+            if (!msg.startsWith("Problem")) RunLog.add("→ $msg")
             main.post { done(msg) }
         }
     }

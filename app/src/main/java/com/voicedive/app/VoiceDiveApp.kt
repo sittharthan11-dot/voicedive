@@ -9,6 +9,7 @@ import java.io.StringWriter
 class VoiceDiveApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        RunLog.init(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {

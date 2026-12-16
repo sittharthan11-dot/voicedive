@@ -173,8 +173,8 @@ object Link {
             try {
                 s.connect(InetSocketAddress(host, PORT), 4000)
             } catch (e: Exception) {
-                peers.remove(other)
-                throw Exception("Can't reach your $other at $host. Is VoiceDive's accessibility on there, on the same Wi-Fi?")
+                start(ctx)
+                throw Exception("Can't reach your $other ($host). Open VoiceDive on your $other (its screen control may have switched off) and check both are on the same Wi-Fi.")
             }
             s.soTimeout = 20_000
             val w = s.getOutputStream().bufferedWriter()

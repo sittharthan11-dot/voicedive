@@ -3,17 +3,19 @@ package com.voicedive.app
 import android.content.Context
 
 object Prefs {
-    const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
-    private const val OLD_DEFAULT = "gemini-3.8-flash"
+    const val DEFAULT_MODEL = "gemini-3.8-flash"
+    const val FAST_MODEL = "gemini-3.5-flash-lite"
 
     private fun sp(c: Context) = c.getSharedPreferences("voicedive", Context.MODE_PRIVATE)
 
     /** v1 saved the slower model as default; move those users to the fast one once. */
     fun migrate(c: Context) {
         val p = sp(c)
-        if (!p.getBoolean("migrated_v2", false)) {
-            val e = p.edit().putBoolean("migrated_v2", true)
-            if (p.getString("model", null) == OLD_DEFAULT) e.putString("model", DEFAULT_MODEL)
+        // 0.6: the standard model is Flash again (Flash-Lite was too weak and often "busy").
+        if (!p.getBoolean("migrated_v6", false)) {
+            val e = p.edit().putBoolean("migrated_v6", true)
+            val m = p.getString("model", null)
+            if (m == null || m == FAST_MODEL) e.putString("model", DEFAULT_MODEL)
             e.apply()
         }
     }

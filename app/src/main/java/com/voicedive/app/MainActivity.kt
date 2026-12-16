@@ -469,7 +469,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
         })
         keyEdit = field(b, "Paste your Gemini API key", Prefs.apiKey(this), password = true)
-        text(b, "Model: gemini-3.5-flash-lite (fast) or gemini-3.8-flash (smarter, slower).", 12f, MUTED)
+        text(b, "Model: gemini-3.8-flash (standard, smarter) or gemini-3.5-flash-lite (faster, weaker). If one is busy, VoiceDive tries the other.", 12f, MUTED)
         modelEdit = field(b, "Model", Prefs.model(this))
         speakToggle = button(if (Prefs.speak(this)) "🔊 Speak replies: on" else "🔇 Speak replies: off", KEYC) {
             val on = !Prefs.speak(this)
@@ -554,7 +554,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildLogCard() {
-        val c = card("Last run log")
+        val c = card("Activity log")
         logText = TextView(this).apply {
             textSize = 11f
             setTextColor(MUTED)
@@ -564,13 +564,13 @@ class MainActivity : Activity() {
         }
         row(c, button("Show / hide", KEYC) {
             logText.text = "Screen control history:\n" + Prefs.serviceEvents(this).ifBlank { "(never started)" } +
-                "\n\nLast run:\n" + RunLog.text().ifBlank { Prefs.lastLog(this) }.ifBlank { "(nothing yet)" }
+                "\n\nRecent activity (newest last):\n" + RunLog.text().lines().takeLast(120).joinToString("\n").ifBlank { "(nothing yet)" }
             logText.visibility = if (logText.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }, button("Copy", KEYC) {
             getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("VoiceDive log",
                     "Screen control history:\n" + Prefs.serviceEvents(this) + "\n\n" + Prefs.problems(this) +
-                        "\n\nLast run:\n" + RunLog.text().ifBlank { Prefs.lastLog(this) }))
+                        "\n\nRecent activity:\n" + RunLog.text()))
             toast("Log copied")
         })
         c.addView(logText)

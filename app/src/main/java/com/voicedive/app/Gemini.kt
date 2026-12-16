@@ -36,9 +36,16 @@ class Gemini(private val apiKey: String, private val model: String) {
             try {
                 return generateThinkingSafe(system, text, jpegBase64)
             } catch (e: GeminiHttpException) {
-                if (e.code < 500 || attempt == 3) {
-                    if (e.code >= 500) throw Exception("Gemini is busy right now (error ${e.code}). Try again in a minute.")
-                    throw e
+                if (e.code < 500) throw e
+                if (attempt == 3) {
+                    // Still busy: try the other model once before giving up.
+                    val other = if (model == Prefs.DEFAULT_MODEL) Prefs.FAST_MODEL else Prefs.DEFAULT_MODEL
+                    RunLog.add("Gemini $model busy, trying $other")
+                    try {
+                        return Gemini(apiKey, other).generateThinkingSafe(system, text, jpegBase64)
+                    } catch (x: Exception) {
+                        throw Exception("Gemini is busy right now (error ${e.code}). Try again in a minute.")
+                    }
                 }
                 RunLog.add("Gemini busy (${e.code}), retrying in ${wait / 1000.0}s")
                 Thread.sleep(wait)
