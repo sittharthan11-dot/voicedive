@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">VoiceDive shows a floating mic. When you speak a task, it looks at the screen and taps, types and scrolls for you. It asks before anything that sends, deletes or pays. Screens are sent to the AI model you set (Gemini) only while a task is running.</string>
+</resources>
