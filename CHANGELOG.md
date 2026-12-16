@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5 (build 9)
+Owner logs: on the Find X9 (ColorOS 17) the system switches accessibility off ~2 s after ANY action
+(screenshot, scroll, opening an app), even with screenshots off. The tab (ColorOS 16) works but
+looped tapping the same link 8 times and once sent a malformed step.
+- **Phone = remote mode**: no accessibility needed. From the app it opens apps, searches, sets alarms,
+  and controls the projector and the tab.
+- **Hands-free**: after each answer VoiceDive speaks and listens again (app and floating mic).
+  Say "stop"/"thanks" or stay quiet twice to end.
+- **Stuck detection**: the same action on an unchanged screen is blocked and Gemini is told to try
+  something else; if it keeps happening it switches to gemini-3.8-flash for the rest of the task.
+- **Tolerant steps**: accepts `{"open_app":"Keep"}` as well as `{"do":"open_app","app":"Keep"}`.
+- **New tools**: `save_note` (Google Keep or any notes app) and `copy` (clipboard).
+- **Routing**: understands "tell the tab to …", "tab: …", "on my tablet", and common mishearings
+  of projector ("protector", "projecter").
+
 ## 0.4.4 (build 8)
 Find X9 logs: each time, the system switched screen control off ~2 s after VoiceDive took a
 screenshot for Gemini (tab on ColorOS 16 is fine).

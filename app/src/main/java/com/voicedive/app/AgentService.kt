@@ -70,7 +70,7 @@ class AgentService : AccessibilityService() {
 
         private val SCREEN_CHANGERS = setOf(
             "tap", "long_press", "enter", "back", "home", "recents", "notifications",
-            "open_app", "open_url", "web_search", "scroll", "swipe", "set_alarm", "set_timer"
+            "open_app", "open_url", "web_search", "scroll", "swipe", "set_alarm", "set_timer", "save_note"
         )
 
         private const val SYSTEM = """You operate an Android tablet for its owner, quickly and carefully.
@@ -92,6 +92,8 @@ Each action is an object with "do" set to one of:
  "open_url": "url"
  "set_alarm": "hour" (0-23), "minute", optional "label" - sets the alarm directly
  "set_timer": "seconds" - starts a timer directly
+ "save_note": "title", "text" - saves text as a note (Google Keep or another notes app); use it to collect information
+ "copy": "text" - copies text to the clipboard
  "wait": wait 2 seconds for something to load
  "done": the goal is already complete (put the result in "say")
  "ask_user": you need information only the owner has, or the goal is unclear (put the question in "say")
@@ -102,7 +104,8 @@ Rules:
 - Prefer open_app, web_search, open_url, set_alarm and set_timer over navigating by hand. For alarms and timers ALWAYS use set_alarm/set_timer, never the Clock app screens.
 - Time pickers, number wheels and sliders are hard to operate: if you meet one, use ask_user instead of saving a wrong value. Never press Save/Done on a form unless every field shows the value the owner asked for.
 - Never type passwords, card numbers, PINs or one-time codes: use ask_user so the owner does that part.
-- If something did not work, try a different way.
+- If something did not work, try a different way. NEVER repeat the exact same action on the same screen: if a tap didn't change anything, scroll, go back, wait for loading, or pick another element.
+- To gather information from pages, read the text in the element list (you don't need to open things twice), then put everything together with save_note.
 - Keep "say" under 12 words."""
     }
 
@@ -412,6 +415,7 @@ Rules:
 
     fun stop() {
         cancel = true
+        handsFreeActive = false
         confirmLatch?.countDown()
         if (listening) {
             recognizer?.cancel()
@@ -428,7 +432,11 @@ Rules:
         when {
             running -> stop()
             listening -> recognizer?.stopListening()
-            else -> startListening()
+            else -> {
+                handsFreeActive = Prefs.handsFree(this)
+                misses = 0
+                startListening()
+            }
         }
     }
 
@@ -475,6 +483,7 @@ Rules:
             if (t.isNullOrBlank()) {
                 setStatus("Didn't catch that. Tap 🎤 and try again.", 5000)
             } else {
+                misses = 0
                 handleSpoken(t)
             }
         }
@@ -482,6 +491,17 @@ Rules:
         override fun onError(error: Int) {
             listening = false
             refreshButtons()
+            // Hands-free: silence twice in a row ends the conversation.
+            if (handsFreeActive && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                misses++
+                if (misses < 2) {
+                    main.postDelayed({ if (!running && !listening) startListening() }, 300)
+                    return
+                }
+                handsFreeActive = false
+                setStatus("Hands-free paused. Tap 🎤 to talk again.", 5000)
+                return
+            }
             setStatus(
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
                     "Didn't catch that. Tap 🎤 and try again."
@@ -492,6 +512,12 @@ Rules:
     }
 
     private fun handleSpoken(t: String) {
+        val lower = t.lowercase().trim()
+        if (lower in setOf("stop", "stop listening", "that's all", "thats all", "thank you", "thanks", "bye", "goodbye")) {
+            handsFreeActive = false
+            setStatus("Okay. Tap 🎤 when you need me.", 4000)
+            return
+        }
         val q = pendingQuestion
         pendingQuestion = null
         if (q != null) {
@@ -504,6 +530,7 @@ Rules:
             if (!msg.startsWith("Working on it")) {
                 setStatus(msg, 7000)
                 speak(msg)
+                listenAgainAfter(msg)
             }
         }
     }
@@ -562,7 +589,18 @@ Rules:
         RunLog.add("Done: $msg")
         setStatus(msg, 6000)
         speak(msg)
+        listenAgainAfter(msg)
     }
+
+    /** Hands-free: after the spoken reply, start listening again. */
+    private fun listenAgainAfter(msg: String) {
+        if (!Prefs.handsFree(this) || !handsFreeActive) return
+        val delay = 900L + (if (Prefs.speak(this)) 65L * msg.length else 0L)
+        main.postDelayed({ if (!running && !listening && handsFreeActive) startListening() }, delay)
+    }
+
+    @Volatile private var handsFreeActive = false
+    private var misses = 0
 
     private fun sleepC(ms: Long) {
         var left = ms
@@ -584,8 +622,33 @@ Rules:
         }
     }
 
-    private fun agentLoop(goal: String, gemini: Gemini) {
+    private val ACTION_KEYS = listOf(
+        "open_app" to "app", "web_search" to "query", "open_url" to "url", "type" to "text",
+        "save_note" to "text", "copy" to "text", "tap" to "id", "scroll" to "direction",
+        "set_alarm" to "hour", "set_timer" to "seconds", "done" to "say", "ask_user" to "say"
+    )
+
+    /** Accepts {"do":"open_app","app":"Keep"} and also the sloppy {"open_app":"Keep"}. */
+    private fun actionName(a: JSONObject): String {
+        val named = a.optString("do").ifBlank { a.optString("action") }.lowercase().trim()
+        if (named.isNotEmpty()) return named
+        for ((k, field) in ACTION_KEYS) {
+            if (a.has(k)) {
+                if (!a.has(field) && a.opt(k) !is Boolean) a.put(field, a.opt(k))
+                return k
+            }
+        }
+        return ""
+    }
+
+    private fun screenPrint(els: List<Element>): String =
+        (rootInActiveWindow?.packageName?.toString() ?: "") + "|" + els.take(40).joinToString("|") { it.label }
+
+    private fun agentLoop(goal: String, firstGemini: Gemini) {
+        var gemini = firstGemini
         val history = ArrayList<String>()
+        var lastSig = ""
+        var repeats = 0
         for (call in 1..MAX_CALLS) {
             if (cancel) throw StopException()
             val shot = takeShot()
@@ -620,7 +683,7 @@ Rules:
             for (i in 0 until min(actions.length(), MAX_ACTIONS_PER_CALL)) {
                 if (cancel) throw StopException()
                 val a = actions.optJSONObject(i) ?: continue
-                val act = a.optString("do").ifBlank { a.optString("action") }.lowercase().trim()
+                val act = actionName(a)
 
                 if (act == "done") {
                     finish(a.optString("say").ifBlank { say.ifBlank { "Done." } })
@@ -632,6 +695,7 @@ Rules:
                     RunLog.add("Asked: $q")
                     setStatus("$q\n(Tap 🎤 to answer)")
                     speak(q)
+                    listenAgainAfter(q)
                     return
                 }
 
@@ -651,6 +715,30 @@ Rules:
                 }
 
                 val what = describeAction(act, a, target)
+
+                // Stuck-detection: the same action on an unchanged screen.
+                val sig = what + "#" + screenPrint(els)
+                if (sig == lastSig) {
+                    repeats++
+                    RunLog.add("Repeat detected ($repeats): $what")
+                    history.add("NOTE: \"$what\" was already done on this same screen and changed nothing. Do something different.")
+                    if (repeats >= 2) {
+                        val strong = "gemini-3.8-flash"
+                        if (Prefs.model(this) != strong && !gemini.isModel(strong)) {
+                            gemini = Gemini(Prefs.apiKey(this), strong)
+                            RunLog.add("Switching to $strong for the rest of this task")
+                            setStatus("Thinking harder…")
+                            repeats = 0
+                        } else {
+                            finish("I got stuck on this screen. Try telling me the next step.")
+                            return
+                        }
+                    }
+                    stoppedEarly = true
+                    break
+                }
+                lastSig = sig
+
                 if (needsConfirm(act, a, target)) {
                     if (!confirm("Allow this?\n${what}")) {
                         if (cancel) throw StopException()
@@ -929,6 +1017,27 @@ Rules:
                 val secs = a.optInt("seconds", 0)
                 if (secs <= 0) "no timer length given"
                 else if (Shortcuts.setTimer(this, secs)) "timer set for ${secs}s" else "failed: no clock app accepted the timer"
+            }
+            "save_note" -> {
+                val text = a.optString("text")
+                if (text.isBlank()) return "no note text given"
+                val i = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, a.optString("title", "VoiceDive note"))
+                    .putExtra(Intent.EXTRA_TEXT, text)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val keep = Intent(i).setPackage("com.google.android.keep")
+                if (Apps.start(this, keep)) "opened Google Keep with the note (tap Save/back to keep it)"
+                else if (Apps.start(this, Intent.createChooser(i, "Save note").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
+                    "opened a notes app picker with the note"
+                else "failed: no notes app"
+            }
+            "copy" -> {
+                val text = a.optString("text")
+                onMain {
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("VoiceDive", text))
+                }
+                "copied ${text.length} characters"
             }
             "wait" -> { sleepC(2000); "waited" }
             else -> "unknown action '$action'"

@@ -40,7 +40,7 @@ object TvCommands {
         "ok" to Tv.OK, "okay" to Tv.OK, "select" to Tv.OK, "enter" to Tv.OK, "press ok" to Tv.OK, "click" to Tv.OK
     )
 
-    private const val DEVICE = "(?:projector|tv|television|big screen)"
+    private const val DEVICE = "(?:projector|projectors|protector|projecter|projektor|tv|television|big screen)"
     private val POWER_ON = Regex(
         "^(?:(?:turn|switch|power) on (?:the |my )?$DEVICE|(?:turn|switch|power) (?:the |my )?$DEVICE on|$DEVICE on|(?:start|wake up|wake) (?:the |my )?$DEVICE)$"
     )

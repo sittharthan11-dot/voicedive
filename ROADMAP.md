@@ -3,6 +3,8 @@
 Status of the VoiceDive project. Newest decisions at the top.
 
 ## Now
+- [ ] Test 0.5: hands-free on tab and phone; phone remote mode; "tell the tab to …".
+- [ ] Next big step: **Live mode** with Gemini Live (two-way voice, interruptions, actions while talking).
 - [ ] Owner pairs the Vibe One and tests: power on/off, open apps, YouTube search, remote pad.
 - [ ] Owner installs on the Find X9 too, sets the same link code, tests "on tab, …" / "on phone, …".
 - [ ] Check: does the projector wake from standby over Wi-Fi? If not, add IR power via the Find X9's IR blaster.
@@ -23,6 +25,8 @@ Status of the VoiceDive project. Newest decisions at the top.
 - [ ] "Guide" mode: point and explain on screen without tapping (like Freefall's Guide mode).
 
 ## Known limits
+- **ColorOS 17 (Find X9)** switches accessibility off when a sideloaded app performs any action.
+  The phone runs as a remote; the tab (ColorOS 16) does screen tasks.
 - Free Gemini plan allows only a few requests per minute; long tasks pause while the limit resets.
 - Play Protect blocks installing apps that use Accessibility from a browser in India: turn
   Play Protect scanning off just while installing, then back on.

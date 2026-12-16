@@ -68,6 +68,10 @@ class MainActivity : Activity() {
 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var convo = false
+    private var misses = 0
+    private var convoTarget = Router.Target.AUTO
 
     // ---------------------------------------------------------------- small UI kit
 
@@ -200,6 +204,7 @@ class MainActivity : Activity() {
         buildLogCard()
 
         Link.start(this)
+        tts = android.speech.tts.TextToSpeech(this) { _ -> }
         handleIntent(intent)
     }
 
@@ -223,6 +228,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        tts?.shutdown()
         recognizer?.destroy()
         super.onDestroy()
     }
@@ -289,7 +295,17 @@ class MainActivity : Activity() {
                 shape = GradientDrawable.OVAL
                 setColor(ACCENT)
             }
-            setOnClickListener { if (listening) stopListening() else listen(target) }
+            setOnClickListener {
+                if (listening || convo) {
+                    convo = false
+                    stopListening()
+                    resultText.text = "Okay. Tap the mic when you need me."
+                } else {
+                    convo = Prefs.handsFree(this@MainActivity)
+                    misses = 0
+                    listen(target)
+                }
+            }
         }
         val wrap = LinearLayout(this).apply { gravity = Gravity.CENTER }
         wrap.addView(micBtn, LinearLayout.LayoutParams(dp(110), dp(110)))
@@ -309,6 +325,17 @@ class MainActivity : Activity() {
             selectChip(targetChips, i)
         }
         selectChip(targetChips, 0)
+        lateinit var hf: TextView
+        hf = button(if (Prefs.handsFree(this)) "🗣  Hands-free: on" else "🗣  Hands-free: off", KEYC, 14f) {
+            val on = !Prefs.handsFree(this)
+            Prefs.setHandsFree(this, on)
+            hf.text = if (on) "🗣  Hands-free: on" else "🗣  Hands-free: off"
+        }
+        row(c, hf)
+        text(c, "Hands-free: after each answer it speaks and listens again. Say \"stop\" or stay quiet to end.", 12f, MUTED)
+        if (AgentService.instance == null && Prefs.role(this) == "phone") {
+            text(c, "Remote mode: this phone opens apps and controls the projector and your tab. Tapping this phone's screen needs Accessibility (blocked on ColorOS 17).", 12f, MUTED)
+        }
         val typed = field(c, "Or type: \"turn on the projector\", \"on tab open YouTube\"…", "")
         row(c, button("Send") {
             val t = typed.text.toString().trim()
@@ -555,13 +582,25 @@ class MainActivity : Activity() {
 
     private fun run(cmd: String, t: Router.Target) {
         resultText.text = "“$cmd”"
-        Router.handle(this, cmd, t, beforeLocal = { moveTaskToBack(true) }) { msg ->
+        val stopWords = setOf("stop", "stop listening", "that's all", "thats all", "thank you", "thanks", "bye", "goodbye")
+        if (cmd.lowercase().trim() in stopWords) {
+            convo = false
+            resultText.text = "Okay. Tap the mic when you need me."
+            return
+        }
+        Router.handle(this, cmd, t, beforeLocal = { convo = false; moveTaskToBack(true) }) { msg ->
             resultText.text = msg
             refreshStatus()
+            if (convo) {
+                if (Prefs.speak(this)) tts?.speak(msg, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "vd")
+                val delay = 700L + (if (Prefs.speak(this)) 65L * msg.length else 0L)
+                window.decorView.postDelayed({ if (convo && !listening) listen(convoTarget) }, delay)
+            }
         }
     }
 
     private fun listen(t: Router.Target) {
+        convoTarget = t
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             return
@@ -585,12 +624,24 @@ class MainActivity : Activity() {
             override fun onResults(results: Bundle?) {
                 setListening(false)
                 val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (said.isNullOrBlank()) resultText.text = "Didn't catch that. Tap the mic again."
-                else run(said, t)
+                if (said.isNullOrBlank()) {
+                    resultText.text = "Didn't catch that. Tap the mic again."
+                } else {
+                    misses = 0
+                    run(said, t)
+                }
             }
             override fun onError(error: Int) {
                 setListening(false)
-                resultText.text = "Didn't catch that. Tap the mic again."
+                if (convo && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                    misses++
+                    if (misses < 2) {
+                        window.decorView.postDelayed({ if (convo && !listening) listen(t) }, 300)
+                        return
+                    }
+                }
+                convo = false
+                resultText.text = "Tap the mic to talk."
             }
         })
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)

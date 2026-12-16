@@ -84,4 +84,8 @@ object Prefs {
     // ---- screenshots to Gemini (ColorOS 17 stops sideloaded apps that capture the screen)
     fun screenshots(c: Context): Boolean = sp(c).getBoolean("screenshots", true)
     fun setScreenshots(c: Context, on: Boolean) = sp(c).edit().putBoolean("screenshots", on).commit()
+
+    // ---- hands-free conversation
+    fun handsFree(c: Context): Boolean = sp(c).getBoolean("hands_free", true)
+    fun setHandsFree(c: Context, on: Boolean) = sp(c).edit().putBoolean("hands_free", on).apply()
 }

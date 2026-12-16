@@ -21,10 +21,16 @@ object Router {
     )
 
     private fun peerRegex(word: String) = Regex(
-        "^(?:on|in|to) (?:the |my )?(?:$word)[,:]? (.+)$|^(.+?) (?:on|in) (?:the |my )?(?:$word)$"
+        "^(?:on|in|to) (?:the |my )?(?:$word)[,:]? (.+)$" +
+            "|^(.+?) (?:on|in) (?:the |my )?(?:$word)$" +
+            "|^(?:tell|ask) (?:the |my )?(?:$word) (?:to )?(.+)$" +
+            "|^(?:$word)[,:] ?(.+)$"
     )
 
-    private fun peerWords(role: String) = if (role == "tab") "tab|tablet|pad" else "phone|mobile"
+    private fun firstGroup(m: MatchResult) = m.groupValues.drop(1).firstOrNull { it.isNotEmpty() } ?: ""
+
+    private fun peerWords(role: String) =
+        if (role == "tab") "tab|tablet|pad|oppo pad|tabs" else "phone|mobile|cell|cell phone"
 
     /** True if this command only touches the projector, a scene or an instant shortcut (safe for links/NFC). */
     fun isSafeForLinks(ctx: Context, text: String): Boolean {
@@ -67,19 +73,28 @@ object Router {
 
         if (!fromPeer && (target == Target.AUTO || target == Target.PEER)) {
             val m = peerRegex(peerWords(Prefs.otherRole(ctx))).find(s)
-            if (m != null) return Link.send(ctx, m.groupValues[1].ifEmpty { m.groupValues[2] })
+            if (m != null) return Link.send(ctx, firstGroup(m))
             if (target == Target.PEER) return Link.send(ctx, text)
         }
         // "on my phone, ..." said on the phone itself: just do it here.
         val selfMatch = peerRegex(peerWords(Prefs.role(ctx))).find(s)
-        val local = selfMatch?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } } ?: text
+        val local = selfMatch?.let { firstGroup(it) } ?: text
 
         if (target == Target.PROJECTOR || (target == Target.AUTO && TvCommands.mentionsProjector(s))) {
             return TvCommands.run(ctx, text)
         }
 
         val svc = AgentService.instance
-            ?: return "Turn on VoiceDive in Accessibility on this ${Prefs.role(ctx)} so it can act on the screen."
+        if (svc == null) {
+            // Remote mode (e.g. ColorOS 17 phones): no screen control, but instant actions still work.
+            val hit = Shortcuts.match(ctx, local)
+            if (hit != null) {
+                return if (hit.action()) hit.say
+                else "Couldn't do that from here. Open VoiceDive on this ${Prefs.role(ctx)} and try again."
+            }
+            return "This ${Prefs.role(ctx)} is a remote: I can open apps, search, set alarms, and control the " +
+                "projector and your ${Prefs.otherRole(ctx)}, but not tap this screen."
+        }
         if (beforeLocal != null) {
             main.post { beforeLocal() }
             Thread.sleep(700)

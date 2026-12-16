@@ -19,6 +19,8 @@ class Gemini(private val apiKey: String, private val model: String) {
 
     private val base = "https://generativelanguage.googleapis.com/v1beta"
 
+    fun isModel(name: String) = model == name
+
     /** Lowest thinking level each model accepts: less thinking = faster answers. */
     private fun thinkingLevel(): String? = when {
         thinkingUnsupported -> null
