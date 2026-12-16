@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.3 (build 7)
+Find X9 log: "screen control started" then "system unbound" 3 s later, no crash. The system is
+switching it off on purpose.
+- Removed key-event filtering (the Volume Down stop). Intercepting keys is a classic keylogger
+  capability and the most likely thing ColorOS 16 / Android 16 objects to. Stop is the ■ button.
+- Startup is staged and logged step by step (basics → floating mic after 1.5 s → link after 6 s).
+- The full-screen glow window is now created only when a task runs, not at startup.
+
 ## 0.4.2 (build 6)
 - Floating mic can be hidden: hold it for a second, or use "Hide floating mic" in the app.
 - "Turn VoiceDive off" button (switches its screen control off without uninstalling).

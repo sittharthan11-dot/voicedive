@@ -141,10 +141,20 @@ Rules:
         wm = getSystemService(WindowManager::class.java)
         // Each step is guarded: a failure here must never crash the service,
         // or Android switches VoiceDive's accessibility off again.
+        // Staged start, each step logged, so we can see which one (if any) makes the system stop us.
         safe("settings") { Prefs.migrate(this) }
         safe("speech") { tts = TextToSpeech(this) { _ -> } }
-        safe("overlay") { buildOverlay() }
-        safe("link") { Link.start(this) }
+        Prefs.addServiceEvent(this, "step: basics ok")
+        main.postDelayed({
+            if (instance !== this) return@postDelayed
+            safe("overlay") { buildOverlay() }
+            Prefs.addServiceEvent(this, "step: floating mic added")
+        }, 1500)
+        main.postDelayed({
+            if (instance !== this) return@postDelayed
+            safe("link") { Link.start(this) }
+            Prefs.addServiceEvent(this, "step: phone-tab link started")
+        }, 6000)
     }
 
     private fun safe(what: String, block: () -> Unit) {
@@ -226,25 +236,6 @@ Rules:
     private fun buildOverlay() {
         val screenW = wm.currentWindowMetrics.bounds.width()
 
-        // Glow layer: full screen, never takes touches.
-        val g = GlowView(this)
-        val gp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            setFitInsetsTypes(0)
-        }
-        wm.addView(g, gp)
-        glow = g
-
         // Bottom-centre bar.
         statusView = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -314,6 +305,33 @@ Rules:
         }
     }
 
+    /** Full-screen, touch-through glow layer; created the first time a task runs. */
+    private fun ensureGlow() {
+        if (glow != null) return
+        try {
+            val g = GlowView(this)
+            val gp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                setFitInsetsTypes(0)
+            }
+            wm.addView(g, gp)
+            glow = g
+
+        } catch (e: Throwable) {
+            RunLog.add("Glow unavailable: ${e.message}")
+        }
+    }
+
     /** Show or hide the floating mic (VoiceDive keeps working from its app). */
     fun setBubbleShown(show: Boolean) {
         Prefs.setBubbleShown(this, show)
@@ -352,7 +370,12 @@ Rules:
                 else -> IDLE
             }
         )
-        if (running) glow?.startGlow() else glow?.stopGlow()
+        if (running) {
+            ensureGlow()
+            glow?.startGlow()
+        } else {
+            glow?.stopGlow()
+        }
     }
 
     private fun speak(s: String) {
