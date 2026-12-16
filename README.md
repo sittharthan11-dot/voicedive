@@ -14,6 +14,10 @@ OpenAI Skydive, inspired by the open-source [Freefall](https://github.com/walidb
 - Anything else: VoiceDive takes a screenshot, reads the list of buttons and text fields,
   and asks **Gemini** for a short plan (a few taps/typing steps), carries it out, and looks again.
 - The screen edge glows while it works, and a ring shows where it taps.
+- **Projector**: pairs with Google TV (e.g. XGIMI Vibe One) like the Google TV phone remote, then
+  turns it on/off, opens apps, searches YouTube and works as a remote.
+- **Phone ⇄ Tab**: with VoiceDive on both and the same link code, say "on tab, …" or "on phone, …".
+- **Triggers**: NFC tags and automation apps can start commands with `voicedive://run?cmd=...`.
 - Before anything that sends, deletes, pays, buys, posts or calls, it shows **Yes / No** and waits.
 - Stop any time with **■ Stop** or **Volume Down**.
 
@@ -36,6 +40,11 @@ See [CHANGELOG.md](CHANGELOG.md) for versions and [ROADMAP.md](ROADMAP.md) for w
 | `app/src/main/java/com/voicedive/app/Shortcuts.kt` | Instant no-AI shortcuts |
 | `app/src/main/java/com/voicedive/app/Apps.kt` | Finding/launching apps and links |
 | `app/src/main/java/com/voicedive/app/GlowView.kt` | Edge glow and tap ring |
+| `app/src/main/java/com/voicedive/app/Router.kt` | Sends each command to projector / other device / scene / this screen |
+| `app/src/main/java/com/voicedive/app/Tv.kt`, `TvCert.kt`, `Proto.kt` | Google TV remote protocol (pairing + remote) |
+| `app/src/main/java/com/voicedive/app/TvCommands.kt` | Projector commands (instant + Gemini) |
+| `app/src/main/java/com/voicedive/app/Link.kt` | Phone ⇄ tab link |
+| `app/src/main/java/com/voicedive/app/RunActivity.kt` | `voicedive://run` trigger links |
 | `app/src/main/java/com/voicedive/app/Gemini.kt` | Talks to the Gemini API |
 | `app/src/main/java/com/voicedive/app/MainActivity.kt` | Setup screen |
 | `.github/workflows/build.yml` | Builds the APK on every push and publishes it as a release |

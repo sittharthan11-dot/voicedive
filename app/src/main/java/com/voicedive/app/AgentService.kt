@@ -141,6 +141,7 @@ Rules:
         wm = getSystemService(WindowManager::class.java)
         tts = TextToSpeech(this) { _ -> }
         buildOverlay()
+        Link.start(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -425,8 +426,18 @@ Rules:
     private fun handleSpoken(t: String) {
         val q = pendingQuestion
         pendingQuestion = null
-        val goal = if (q != null) "${q.first}\n(You asked: \"${q.second}\". The owner answered: \"$t\")" else t
-        runTask(goal)
+        if (q != null) {
+            runTask("${q.first}\n(You asked: \"${q.second}\". The owner answered: \"$t\")")
+            return
+        }
+        setStatus("“$t”")
+        // Projector, the other device, scenes, or this screen.
+        Router.handle(this, t) { msg ->
+            if (!msg.startsWith("Working on it")) {
+                setStatus(msg, 7000)
+                speak(msg)
+            }
+        }
     }
 
     // ---------------------------------------------------------------- running a task

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4 (build 4)
+Goal: phone, tab and projector controlling each other.
+- **Projector control** using the same protocol as the Google TV phone remote: find on Wi-Fi,
+  pair once with the 6-character code, then power on/off, buttons, volume, open apps
+  (Netflix, YouTube, JioHotstar, Prime Video, Spotify, YouTube Music, Play Store, Settings, or any
+  app by package), YouTube search, typing, and "install X" (opens the Play Store; you press Install).
+  Anything unusual for the projector goes to Gemini as a short list of remote steps.
+- **Phone ⇄ Tab link** over Wi-Fi: "on tab, open YouTube" from the phone; "on phone, …" from the tab.
+  Devices find each other automatically; every command is signed with a shared link code.
+- **Router**: every spoken or typed command goes to the projector, the other device, a scene,
+  or this screen's agent. The floating mic uses it too.
+- **Scene "my setup"**: projector on, then "What should I put on?" with big app buttons and the mic listening.
+- **Trigger links for NFC tags / automation apps**: `voicedive://run?cmd=...`. Projector commands,
+  scenes and instant shortcuts run directly; anything that would act on the screen asks first.
+  Web pages can't fire these links.
+- **New home screen**: dark card layout with a big mic, "Send to" chips, quick actions,
+  projector remote pad, Devices (pairing + link), collapsible Setup, and the run log.
+
 ## 0.3 (build 3)
 Owner report: "set an alarm" opened the Clock app's new-alarm screen; the agent couldn't work the
 time wheel and saved an alarm at the current time.

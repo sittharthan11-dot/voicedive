@@ -3,9 +3,14 @@
 Status of the VoiceDive project. Newest decisions at the top.
 
 ## Now
-- [ ] Owner tests 0.2 on the Oppo tablet and shares the "Last run log" for anything that fails.
+- [ ] Owner pairs the Vibe One and tests: power on/off, open apps, YouTube search, remote pad.
+- [ ] Owner installs on the Find X9 too, sets the same link code, tests "on tab, …" / "on phone, …".
+- [ ] Check: does the projector wake from standby over Wi-Fi? If not, add IR power via the Find X9's IR blaster.
 
 ## Next ideas
+- [ ] Music mode: phone plays music to the projector's speaker over Bluetooth (picture off).
+- [ ] Scenes editor: create named scenes by voice ("when I say movie night, …").
+- [ ] Hand the projector pairing from one device to the other so you only pair once.
 - [ ] Give Gemini more direct "tools" (Android intents) instead of tapping through screens:
       calendar events, contacts/calls, share text, open a specific settings toggle.
 - [ ] More shortcuts: WhatsApp message to a contact (with confirm), call a contact (with confirm),

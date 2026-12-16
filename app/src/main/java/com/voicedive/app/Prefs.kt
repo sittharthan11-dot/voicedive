@@ -38,4 +38,25 @@ object Prefs {
     fun saveLog(c: Context, log: String) {
         sp(c).edit().putString("last_log", log).apply()
     }
+
+    // ---- projector
+    fun tvHost(c: Context): String = sp(c).getString("tv_host", "") ?: ""
+    fun tvPin(c: Context): String = sp(c).getString("tv_pin", "") ?: ""
+    fun setTv(c: Context, host: String, pin: String) {
+        sp(c).edit().putString("tv_host", host).putString("tv_pin", pin).apply()
+    }
+    fun setTvHostOnly(c: Context, host: String) {
+        // A new address for the same projector keeps the pairing; a different projector fails the pin check.
+        sp(c).edit().putString("tv_host", host).apply()
+    }
+
+    // ---- phone <-> tab link
+    fun role(c: Context): String = sp(c).getString("role", null)
+        ?: if (c.resources.configuration.smallestScreenWidthDp >= 600) "tab" else "phone"
+    fun otherRole(c: Context): String = if (role(c) == "tab") "phone" else "tab"
+    fun setRole(c: Context, role: String) = sp(c).edit().putString("role", role).apply()
+    fun linkCode(c: Context): String = sp(c).getString("link_code", "") ?: ""
+    fun setLinkCode(c: Context, code: String) = sp(c).edit().putString("link_code", code.trim()).apply()
+    fun peerIp(c: Context): String = sp(c).getString("peer_ip", "") ?: ""
+    fun setPeerIp(c: Context, ip: String) = sp(c).edit().putString("peer_ip", ip.trim()).apply()
 }
