@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2 (build 6)
+- Floating mic can be hidden: hold it for a second, or use "Hide floating mic" in the app.
+- "Turn VoiceDive off" button (switches its screen control off without uninstalling).
+- Records when screen control starts/stops, shown in the log, to diagnose the Find X9 switching it off.
+
 ## 0.4.1 (build 5)
 Owner report: on the Find X9 (ColorOS 16 / Android 16) the Accessibility switch turned itself off
 after ~2 seconds, a sign the service crashed on start.

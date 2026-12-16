@@ -67,4 +67,17 @@ object Prefs {
         sp(c).getString("startup_error", null)?.let { "STARTUP:\n$it" }
     ).joinToString("\n\n")
     fun clearProblems(c: Context) = sp(c).edit().remove("last_crash").remove("startup_error").apply()
+
+    // ---- floating mic
+    fun bubbleShown(c: Context): Boolean = sp(c).getBoolean("bubble", true)
+    fun setBubbleShown(c: Context, show: Boolean) = sp(c).edit().putBoolean("bubble", show).apply()
+
+    // ---- accessibility start/stop history (to see if the system switches it off)
+    fun addServiceEvent(c: Context, e: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val old = sp(c).getString("svc_events", "") ?: ""
+        val lines = (old.lines().filter { it.isNotBlank() } + "$t  $e").takeLast(12)
+        sp(c).edit().putString("svc_events", lines.joinToString("\n")).commit()
+    }
+    fun serviceEvents(c: Context): String = sp(c).getString("svc_events", "") ?: ""
 }

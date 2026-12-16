@@ -196,6 +196,7 @@ class MainActivity : Activity() {
         buildRemoteCard()
         buildDevicesCard()
         buildSetupCard()
+        buildOnOffCard()
         buildLogCard()
 
         Link.start(this)
@@ -495,6 +496,28 @@ class MainActivity : Activity() {
         b.visibility = if (needsSetup) View.VISIBLE else View.GONE
     }
 
+    private fun buildOnOffCard() {
+        val c = card("Floating mic & on/off")
+        text(c, "Hide the floating mic (or hold it for a second). Turning VoiceDive off stops screen control until you switch it on again in Accessibility. No need to uninstall.", 13f, MUTED)
+        lateinit var bubbleBtn: TextView
+        bubbleBtn = button(if (Prefs.bubbleShown(this)) "Hide floating mic" else "Show floating mic", KEYC) {
+            val show = !Prefs.bubbleShown(this)
+            val svc = AgentService.instance
+            if (svc != null) svc.setBubbleShown(show) else Prefs.setBubbleShown(this, show)
+            bubbleBtn.text = if (show) "Hide floating mic" else "Show floating mic"
+        }
+        row(c, bubbleBtn, button("Turn VoiceDive off", BAD) {
+            val svc = AgentService.instance
+            if (svc == null) {
+                toast("VoiceDive's screen control is already off.")
+            } else {
+                svc.disableSelf()
+                toast("VoiceDive is off. Switch it on again in Accessibility when you want it.")
+                window.decorView.postDelayed({ refreshStatus() }, 800)
+            }
+        })
+    }
+
     private fun buildLogCard() {
         val c = card("Last run log")
         logText = TextView(this).apply {
@@ -505,11 +528,14 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         row(c, button("Show / hide", KEYC) {
-            logText.text = RunLog.text().ifBlank { Prefs.lastLog(this) }.ifBlank { "(nothing yet)" }
+            logText.text = "Screen control history:\n" + Prefs.serviceEvents(this).ifBlank { "(never started)" } +
+                "\n\nLast run:\n" + RunLog.text().ifBlank { Prefs.lastLog(this) }.ifBlank { "(nothing yet)" }
             logText.visibility = if (logText.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }, button("Copy", KEYC) {
             getSystemService(ClipboardManager::class.java)
-                .setPrimaryClip(ClipData.newPlainText("VoiceDive log", RunLog.text().ifBlank { Prefs.lastLog(this) }))
+                .setPrimaryClip(ClipData.newPlainText("VoiceDive log",
+                    "Screen control history:\n" + Prefs.serviceEvents(this) + "\n\n" + Prefs.problems(this) +
+                        "\n\nLast run:\n" + RunLog.text().ifBlank { Prefs.lastLog(this) }))
             toast("Log copied")
         })
         c.addView(logText)

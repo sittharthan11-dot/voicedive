@@ -137,6 +137,7 @@ Rules:
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        Prefs.addServiceEvent(this, "screen control started")
         wm = getSystemService(WindowManager::class.java)
         // Each step is guarded: a failure here must never crash the service,
         // or Android switches VoiceDive's accessibility off again.
@@ -164,7 +165,13 @@ Rules:
         stop()
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        Prefs.addServiceEvent(this, "system unbound screen control")
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        Prefs.addServiceEvent(this, "screen control stopped")
         instance = null
         cancel = true
         try {
@@ -264,6 +271,13 @@ Rules:
             background = circle(IDLE)
             elevation = dp(6).toFloat()
             setOnClickListener { onMicTapped() }
+            setOnLongClickListener {
+                setBubbleShown(false)
+                android.widget.Toast.makeText(
+                    this@AgentService, "Mic hidden. Show it again from the VoiceDive app.", android.widget.Toast.LENGTH_LONG
+                ).show()
+                true
+            }
         }
         stopView = pill("■  Stop", 0xFFC62828.toInt(), 16f) { stop() }.apply { visibility = View.GONE }
 
@@ -293,7 +307,20 @@ Rules:
         }
         wm.addView(col, barParams)
         bar = col
-        setStatus("VoiceDive is on. Tap 🎤 and speak.", 4000)
+        if (Prefs.bubbleShown(this)) {
+            setStatus("VoiceDive is on. Tap 🎤 to speak, hold it to hide.", 5000)
+        } else {
+            col.visibility = View.GONE
+        }
+    }
+
+    /** Show or hide the floating mic (VoiceDive keeps working from its app). */
+    fun setBubbleShown(show: Boolean) {
+        Prefs.setBubbleShown(this, show)
+        main.post {
+            bar?.visibility = if (show) View.VISIBLE else View.GONE
+            if (!show) glow?.stopGlow()
+        }
     }
 
     /** Shows text in the pill. hideAfterMs = 0 keeps it until replaced. */
@@ -734,7 +761,7 @@ Rules:
         } catch (e: Exception) {
         } finally {
             onMain {
-                bar?.visibility = View.VISIBLE
+                if (Prefs.bubbleShown(this)) bar?.visibility = View.VISIBLE
                 glow?.visibility = View.VISIBLE
             }
         }
