@@ -70,7 +70,7 @@ class AgentService : AccessibilityService() {
 
         private val SCREEN_CHANGERS = setOf(
             "tap", "long_press", "enter", "back", "home", "recents", "notifications",
-            "open_app", "open_url", "web_search", "scroll", "swipe"
+            "open_app", "open_url", "web_search", "scroll", "swipe", "set_alarm", "set_timer"
         )
 
         private const val SYSTEM = """You operate an Android tablet for its owner, quickly and carefully.
@@ -90,6 +90,8 @@ Each action is an object with "do" set to one of:
  "open_app": "app" (app name) - fastest way to start an app
  "web_search": "query" - opens a Google search in the browser
  "open_url": "url"
+ "set_alarm": "hour" (0-23), "minute", optional "label" - sets the alarm directly
+ "set_timer": "seconds" - starts a timer directly
  "wait": wait 2 seconds for something to load
  "done": the goal is already complete (put the result in "say")
  "ask_user": you need information only the owner has, or the goal is unclear (put the question in "say")
@@ -97,7 +99,8 @@ Any action may add "risky": true if it sends a message, posts, deletes, pays, bu
 Rules:
 - Element ids are only valid for the CURRENT screen. After an action that changes the screen (tap, open_app, enter...), refer to later elements by their visible "label" text instead of "id".
 - Typical batch: [{"do":"tap","id":4},{"do":"type","text":"lo-fi music","submit":true}].
-- Prefer open_app, web_search and open_url over navigating by hand.
+- Prefer open_app, web_search, open_url, set_alarm and set_timer over navigating by hand. For alarms and timers ALWAYS use set_alarm/set_timer, never the Clock app screens.
+- Time pickers, number wheels and sliders are hard to operate: if you meet one, use ask_user instead of saving a wrong value. Never press Save/Done on a form unless every field shows the value the owner asked for.
 - Never type passwords, card numbers, PINs or one-time codes: use ask_user so the owner does that part.
 - If something did not work, try a different way.
 - Keep "say" under 12 words."""
@@ -824,6 +827,19 @@ Rules:
             "open_url" -> {
                 val u = a.optString("url")
                 if (u.isBlank()) "no url given" else if (Apps.view(this, u, null)) "opened $u" else "failed: can't open link"
+            }
+            "set_alarm" -> {
+                if (!a.has("hour")) return "no hour given"
+                val h = a.optInt("hour")
+                val m = a.optInt("minute", 0)
+                if (h !in 0..23 || m !in 0..59) return "no valid time given"
+                if (Shortcuts.setAlarm(this, h, m, a.optString("label"))) "alarm set for %02d:%02d".format(h, m)
+                else "failed: no clock app accepted the alarm"
+            }
+            "set_timer" -> {
+                val secs = a.optInt("seconds", 0)
+                if (secs <= 0) "no timer length given"
+                else if (Shortcuts.setTimer(this, secs)) "timer set for ${secs}s" else "failed: no clock app accepted the timer"
             }
             "wait" -> { sleepC(2000); "waited" }
             else -> "unknown action '$action'"

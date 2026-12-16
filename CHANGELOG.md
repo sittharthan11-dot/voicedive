@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3 (build 3)
+Owner report: "set an alarm" opened the Clock app's new-alarm screen; the agent couldn't work the
+time wheel and saved an alarm at the current time.
+- Alarm shortcut now understands everyday phrasing: "wake me up at 6", "set alarm for six thirty",
+  "7 tomorrow morning", "10 tonight", "5:30 in the evening", "7 o'clock".
+- Gemini gets direct `set_alarm` / `set_timer` tools and is told never to use the Clock screens.
+- New rule for Gemini: don't fight time wheels/sliders (ask instead) and never press Save unless
+  every field shows the requested value.
+
 ## 0.2 (build 2)
 Owner feedback on 0.1: "open Chrome and check today's weather" took ~2 minutes, then stopped with a
 message that couldn't be read. The corner bubble didn't feel like Skydive.

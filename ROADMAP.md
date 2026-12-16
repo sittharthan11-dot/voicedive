@@ -6,6 +6,8 @@ Status of the VoiceDive project. Newest decisions at the top.
 - [ ] Owner tests 0.2 on the Oppo tablet and shares the "Last run log" for anything that fails.
 
 ## Next ideas
+- [ ] Give Gemini more direct "tools" (Android intents) instead of tapping through screens:
+      calendar events, contacts/calls, share text, open a specific settings toggle.
 - [ ] More shortcuts: WhatsApp message to a contact (with confirm), call a contact (with confirm),
       play/pause media, volume, brightness, flashlight, screenshot.
 - [ ] Let the owner move the bar (top / bottom) and shrink it to a small dot.

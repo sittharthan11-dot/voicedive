@@ -50,19 +50,9 @@ object Shortcuts {
             return Hit("Searching \"$q\"") { Apps.webSearch(ctx, q, null) }
         }
 
-        // Alarm
-        Regex("^(?:set|create|make) (?:an |a )?alarm (?:for|at) (\\d{1,2})(?:[:. ](\\d{2}))? ?(a\\.? ?m\\.?|p\\.? ?m\\.?)?$").find(s)?.let {
-            var h = it.groupValues[1].toInt()
-            val m = it.groupValues[2].toIntOrNull() ?: 0
-            val ap = it.groupValues[3]
-            if (ap.startsWith("p") && h < 12) h += 12
-            if (ap.startsWith("a") && h == 12) h = 0
-            if (h > 23 || m > 59) return null
-            val i = Intent(AlarmClock.ACTION_SET_ALARM)
-                .putExtra(AlarmClock.EXTRA_HOUR, h)
-                .putExtra(AlarmClock.EXTRA_MINUTES, m)
-                .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            return Hit("Alarm set for %02d:%02d".format(h, m)) { Apps.start(ctx, i) }
+        // Alarm ("wake me up at 6", "set an alarm for six thirty tomorrow morning")
+        parseAlarm(s)?.let { (h, m) ->
+            return Hit("Alarm set for %02d:%02d".format(h, m)) { setAlarm(ctx, h, m, null) }
         }
 
         // Timer
@@ -74,10 +64,7 @@ object Shortcuts {
                 unit.startsWith("m") -> n * 60
                 else -> n
             }
-            val i = Intent(AlarmClock.ACTION_SET_TIMER)
-                .putExtra(AlarmClock.EXTRA_LENGTH, secs)
-                .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            return Hit("Timer set for $n $unit") { Apps.start(ctx, i) }
+            return Hit("Timer set for $n $unit") { setTimer(ctx, secs) }
         }
 
         // Settings pages
@@ -112,6 +99,52 @@ object Shortcuts {
             return Hit("Opening ${app.first}") { Apps.launch(ctx, app.second) }
         }
         return null
+    }
+
+    private val NUMBER_WORDS = linkedMapOf(
+        "forty-five" to "45", "forty five" to "45", "fifteen" to "15", "twenty" to "20", "thirty" to "30",
+        "eleven" to "11", "twelve" to "12", "one" to "1", "two" to "2", "three" to "3", "four" to "4",
+        "five" to "5", "six" to "6", "seven" to "7", "eight" to "8", "nine" to "9", "ten" to "10"
+    )
+
+    private val ALARM = Regex(
+        "^(?:(?:set|create|make|add|put)(?: (?:an|a|the|my))? alarm|wake me(?: up)?|alarm)(?: (?:for|at|to|by))? " +
+            "(\\d{1,2})(?:[:. ](\\d{2}))?(?: ?(a\\.? ?m\\.?|p\\.? ?m\\.?|o'?clock))?" +
+            "(?: (?:in the )?(morning|evening|afternoon|night|tonight))?(?: (?:tomorrow|today))?" +
+            "(?: (?:in the )?(morning|evening|afternoon|night))?$"
+    )
+
+    /** Returns (hour 0-23, minute) or null. */
+    fun parseAlarm(s: String): Pair<Int, Int>? {
+        var t = s
+        for ((w, d) in NUMBER_WORDS) t = t.replace(Regex("\\b$w\\b"), d)
+        val m = ALARM.find(t) ?: return null
+        var h = m.groupValues[1].toInt()
+        val min = m.groupValues[2].toIntOrNull() ?: 0
+        val ap = m.groupValues[3]
+        val part = m.groupValues[4].ifEmpty { m.groupValues[5] }
+        val pm = ap.startsWith("p") || part in setOf("evening", "afternoon", "night", "tonight")
+        val am = ap.startsWith("a") || part == "morning"
+        if (pm && h < 12) h += 12
+        if (am && h == 12) h = 0
+        if (h > 23 || min > 59) return null
+        return Pair(h, min)
+    }
+
+    fun setAlarm(ctx: Context, hour: Int, minute: Int, label: String?): Boolean {
+        val i = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        if (!label.isNullOrBlank()) i.putExtra(AlarmClock.EXTRA_MESSAGE, label)
+        return Apps.start(ctx, i)
+    }
+
+    fun setTimer(ctx: Context, seconds: Int): Boolean {
+        val i = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        return Apps.start(ctx, i)
     }
 
     private fun youtube(ctx: Context, q: String) = Hit("Searching YouTube for \"$q\"") {
