@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (build 5)
+Owner report: on the Find X9 (ColorOS 16 / Android 16) the Accessibility switch turned itself off
+after ~2 seconds, a sign the service crashed on start.
+- Every startup step is guarded so a failure can't crash the service.
+- Phone/tab discovery callbacks are guarded.
+- Crashes and startup errors are saved and shown in the app with "Copy report".
+
 ## 0.4 (build 4)
 Goal: phone, tab and projector controlling each other.
 - **Projector control** using the same protocol as the Google TV phone remote: find on Wi-Fi,

@@ -82,6 +82,14 @@ object Link {
                     override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
                     override fun onServiceLost(serviceInfo: NsdServiceInfo?) {}
                     override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
+                        try {
+                            found(serviceInfo)
+                        } catch (e: Throwable) {
+                            RunLog.add("Link discovery problem: ${e.message}")
+                        }
+                    }
+
+                    private fun found(serviceInfo: NsdServiceInfo?) {
                         val name = serviceInfo?.serviceName ?: return
                         if (!name.startsWith("VoiceDive-")) return
                         val role = name.removePrefix("VoiceDive-").substringBefore(" ")
@@ -90,16 +98,20 @@ object Link {
                         m.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                             override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
                             override fun onServiceResolved(serviceInfo: NsdServiceInfo?) {
-                                @Suppress("DEPRECATION")
-                                val ip = serviceInfo?.host?.hostAddress ?: return
-                                peers[role] = ip
+                                try {
+                                    @Suppress("DEPRECATION")
+                                    val ip = serviceInfo?.host?.hostAddress ?: return
+                                    peers[role] = ip
+                                } catch (e: Throwable) {
+                                }
                             }
                         })
                     }
                 })
                 discovering = true
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            RunLog.add("Link start problem: ${e.message}")
         }
     }
 

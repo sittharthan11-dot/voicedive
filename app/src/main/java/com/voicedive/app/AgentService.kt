@@ -137,11 +137,23 @@ Rules:
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        Prefs.migrate(this)
         wm = getSystemService(WindowManager::class.java)
-        tts = TextToSpeech(this) { _ -> }
-        buildOverlay()
-        Link.start(this)
+        // Each step is guarded: a failure here must never crash the service,
+        // or Android switches VoiceDive's accessibility off again.
+        safe("settings") { Prefs.migrate(this) }
+        safe("speech") { tts = TextToSpeech(this) { _ -> } }
+        safe("overlay") { buildOverlay() }
+        safe("link") { Link.start(this) }
+    }
+
+    private fun safe(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Throwable) {
+            val msg = "Startup step '$what' failed: ${e.javaClass.simpleName}: ${e.message}"
+            RunLog.add(msg)
+            Prefs.saveStartupError(this, msg + "\n" + e.stackTraceToString().take(3000))
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -287,6 +299,7 @@ Rules:
     /** Shows text in the pill. hideAfterMs = 0 keeps it until replaced. */
     private fun setStatus(s: String?, hideAfterMs: Long = 0) {
         main.post {
+            if (!::statusView.isInitialized) return@post
             hideStatus?.let { main.removeCallbacks(it) }
             if (s.isNullOrBlank()) {
                 statusView.visibility = View.GONE
@@ -303,6 +316,7 @@ Rules:
     }
 
     private fun refreshButtons() = main.post {
+        if (!::stopView.isInitialized || !::micView.isInitialized) return@post
         stopView.visibility = if (running) View.VISIBLE else View.GONE
         micView.background = circle(
             when {
@@ -662,6 +676,7 @@ Rules:
         confirmAnswer = false
         confirmLatch = latch
         main.post {
+            if (!::statusView.isInitialized) return@post
             statusView.text = question
             statusView.visibility = View.VISIBLE
             confirmRow.visibility = View.VISIBLE
@@ -673,7 +688,7 @@ Rules:
             waited += 250
             if (waited > 60_000) break
         }
-        main.post { confirmRow.visibility = View.GONE }
+        main.post { if (::confirmRow.isInitialized) confirmRow.visibility = View.GONE }
         confirmLatch = null
         return confirmAnswer && !cancel
     }

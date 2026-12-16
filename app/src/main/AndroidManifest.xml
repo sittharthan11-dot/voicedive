@@ -24,6 +24,7 @@
     </queries>
 
     <application
+        android:name=".VoiceDiveApp"
         android:label="VoiceDive"
         android:icon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">

@@ -189,6 +189,7 @@ class MainActivity : Activity() {
         statusLine = text(col, "", 13f, MUTED)
         col.addView(View(this), LinearLayout.LayoutParams(-1, dp(10)))
 
+        buildProblemCard()
         buildAskCard()
         buildTalkCard()
         buildQuickCard()
@@ -243,6 +244,23 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- cards
+
+    private fun buildProblemCard() {
+        val report = Prefs.problems(this)
+        if (report.isBlank()) return
+        val c = card("⚠  VoiceDive hit a problem")
+        c.background = rounded(0xFF4A1F22.toInt(), 20)
+        text(c, "Copy this and send it to Claude so it can be fixed.", 13f, MUTED)
+        text(c, report.lines().take(6).joinToString("\n"), 12f, TEXT)
+        row(c, button("Copy report", KEYC) {
+            getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("VoiceDive problem", report))
+            toast("Report copied")
+        }, button("Dismiss", KEYC) {
+            Prefs.clearProblems(this)
+            c.visibility = View.GONE
+        })
+    }
 
     private fun buildAskCard() {
         askCard = card("What should I put on?")

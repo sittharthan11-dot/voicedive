@@ -59,4 +59,12 @@ object Prefs {
     fun setLinkCode(c: Context, code: String) = sp(c).edit().putString("link_code", code.trim()).apply()
     fun peerIp(c: Context): String = sp(c).getString("peer_ip", "") ?: ""
     fun setPeerIp(c: Context, ip: String) = sp(c).edit().putString("peer_ip", ip.trim()).apply()
+
+    // ---- problems to show in the app
+    fun saveStartupError(c: Context, msg: String) = sp(c).edit().putString("startup_error", msg).apply()
+    fun problems(c: Context): String = listOfNotNull(
+        sp(c).getString("last_crash", null)?.let { "CRASH:\n$it" },
+        sp(c).getString("startup_error", null)?.let { "STARTUP:\n$it" }
+    ).joinToString("\n\n")
+    fun clearProblems(c: Context) = sp(c).edit().remove("last_crash").remove("startup_error").apply()
 }
