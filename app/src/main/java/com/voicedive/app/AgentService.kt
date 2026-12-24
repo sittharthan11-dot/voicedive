@@ -45,7 +45,8 @@ class StopException : Exception("stopped")
 
 class Element(val id: Int, val node: AccessibilityNodeInfo, val rect: Rect, val label: String)
 
-class Shot(val b64: String?, val scale: Float, val w: Int, val h: Int)
+/** One look at the screen. x and y from Gemini are 0..1000; multiply by [sx]/[sy] to get screen pixels. */
+class Shot(val b64: String?, val sx: Float, val sy: Float, val thumb: IntArray?)
 
 /**
  * The "hands and eyes": an accessibility service with a Skydive-style bar at the
@@ -58,8 +59,15 @@ class AgentService : AccessibilityService() {
         @Volatile
         var instance: AgentService? = null
 
-        private const val MAX_CALLS = 12
-        private const val MAX_ACTIONS_PER_CALL = 6
+        private const val MAX_CALLS = 15
+        private const val MAX_CALLS_BIG = 45
+        private const val MAX_ACTIONS_PER_CALL = 8
+
+        /** Jobs that need many steps: they get a longer budget, a sharper picture and the smarter model. */
+        private val BIG_JOB = Regex(
+            "\\b(games?|chess|puzzle|level|play (?:against|with|as)|edit|trim|cut|split|clips?|timeline|reel|capcut|draw|paint|sketch|sculpt|3d|model|design|poster|build|create)\\b",
+            RegexOption.IGNORE_CASE
+        )
         private const val IDLE = 0xFF1E88E5.toInt()
         private const val LISTEN = 0xFFE53935.toInt()
         private const val BUSY = 0xFFFB8C00.toInt()
@@ -72,22 +80,34 @@ class AgentService : AccessibilityService() {
         private val SCREEN_CHANGERS = setOf(
             "tap", "long_press", "enter", "back", "home", "recents", "notifications",
             "open_app", "open_url", "web_search", "scroll", "swipe", "set_alarm", "set_timer", "save_note",
-            "screenshot", "set_progress", "media"
+            "screenshot", "set_progress", "media",
+            "double_tap", "drag", "pinch", "rotate", "pan", "draw", "touches"
         )
 
         private const val SYSTEM = """You operate an Android tablet for its owner, quickly and carefully.
-Each turn you get: the owner's goal, what has been done so far, a screenshot, and a numbered list of elements on the CURRENT screen with centre coordinates in screenshot pixels.
-Plan the next 1 to 5 actions you can confidently predict, so the owner waits less.
+Each turn you get: the owner's goal, what has been done so far, a screenshot, and a numbered list of elements on the CURRENT screen with their centres.
+ALL positions, given and returned, are normalized: x 0-1000 from left to right, y 0-1000 from top to bottom of the screenshot.
+Plan the next 1 to 8 actions you can confidently predict, so the owner waits less.
 Reply with ONLY this JSON:
 {"say": "very short status or answer for the owner",
+ "plan": ["short step", ...] only for jobs of 4+ steps: the whole plan; send it once, again only if it changes,
+ "step": number of the plan step you are on (starting at 1),
+ "notes": anything you must remember for later turns (which side you play, clip lengths, where a tool is). It replaces your previous notes,
  "actions": [ {action}, ... ],
  "finish": true only if the goal will certainly be complete after these actions}
 Each action is an object with "do" set to one of:
- "tap", "long_press": use "id" (or "label" after the screen has changed; or "x","y" as a last resort)
+ "tap", "long_press" (optional "ms"): use "id" (or "label" after the screen has changed; or "x","y" as a last resort)
  "type": "text"; optional "id"/"label" of the field (otherwise the focused field); "submit": true presses enter after
  "enter": press enter/search on the keyboard
  "scroll": "direction" up/down/left/right ("down" reveals content further down); optional "id" of the list
- "swipe": "x","y","x2","y2"
+ "swipe": "x","y","x2","y2" - a quick flick
+ "drag": "x","y","x2","y2", optional "hold" ms before moving (400 to pick up a clip or icon, 0 for a slider, handle, camera or game piece), optional "ms" moving time
+ "double_tap": "id" or "x","y"
+ "pinch": "x","y", "scale" (2 = spread fingers/zoom in, 0.5 = zoom out)
+ "rotate": "x","y", "degrees" - two-finger twist
+ "pan": "x","y","x2","y2" - drag with two fingers
+ "draw": "strokes": [[x,y,x,y,...], ...] - draws freehand lines, one list per stroke; use many points for curves
+ "touches": "fingers": [{"x","y","x2","y2","ms"}, ...] - up to 5 fingers at the same time, e.g. joystick plus button; without x2,y2 the finger just holds
  "back", "home", "recents", "notifications"
  "open_app": "app" (app name) - fastest way to start an app
  "web_search": "query", optional "browser" (e.g. "Brave") - opens a Google search (in the browser already open if any)
@@ -100,7 +120,7 @@ Each action is an object with "do" set to one of:
  "set_timer": "seconds" - starts a timer directly
  "save_note": "title", "text" - saves text as a note (Google Keep or another notes app); use it to collect information
  "copy": "text" - copies text to the clipboard
- "wait": wait 2 seconds for something to load
+ "wait": optional "ms" (default 2000) - for loading, or for an opponent to move
  "done": the goal is already complete (put the result in "say")
  "ask_user": you need information only the owner has, or the goal is unclear (put the question in "say")
 Any action may add "risky": true if it sends a message, posts, deletes, pays, buys, books, calls or cannot be undone.
@@ -115,7 +135,27 @@ Rules:
 - To jump in a video: tap the video once to show its controls, then set_progress on the seek bar (percent = minute / total minutes * 100).
 - Use ask_user only for information you can't find, never just to confirm. Prefer finishing the task.
 - To gather information from pages, read the text in the element list (you don't need to open things twice), then put everything together with save_note.
+- Games, video editors and 3D apps show few or no elements. Then work from the screenshot with "x","y": find the exact centre of what you want before tapping it.
+- "Screen changed" tells you whether your last actions had any visible effect. If it says no, your position or gesture was wrong: look again and aim differently.
+- If the owner says something while you work, it overrides the goal and the plan.
 - Keep "say" under 12 words."""
+
+        private const val GAME_TIPS = """
+This is a game. You see it only every few seconds, so quick-reflex play isn't possible: pause between moves whenever the game allows it.
+- First work out the rules, whose turn it is and which side is the owner's. Keep that in "notes", with the board if there is one.
+- Board and card games: check that the move is legal, make ONE move, then "wait" for the opponent. Many boards want tap piece, then tap square.
+- Never buy anything, watch ads for rewards or use real money. Stop when the game or level ends."""
+
+        private const val VIDEO_TIPS = """
+This is video editing. Work in this order: import, trim, split and delete, order, speed, text and music, then export.
+- To cut: move the playhead by dragging the timeline (it scrolls under a fixed centre line in most phone editors), check the time shown, tap the clip, then Split. To trim: tap the clip, then drag its edge handle with "hold" 0.
+- "pinch" on the timeline zooms it, so cuts can be more exact. Check the time counter after each cut. Use the app's Undo at once if the wrong thing was cut.
+- Before exporting, jump to the start and check the total length. Never pick a paid effect or start a subscription."""
+
+        private const val MODEL_TIPS = """
+This is drawing or 3D work. Build big simple shapes first, then details, then colour.
+- In 3D apps: one-finger "drag" on empty space usually turns the camera, "pinch" zooms, "pan" moves the view. Look from the front and the side before you say it's finished.
+- Prefer the app's own shapes, mirror/symmetry and number boxes over freehand. Use Undo at once if a stroke went wrong."""
     }
 
     private lateinit var wm: WindowManager
@@ -569,8 +609,12 @@ Rules:
 
     private fun onMicTapped() {
         when {
-            running -> stop()
             listening -> recognizer?.stopListening()
+            running -> {
+                // Talk to it while it works. ■ Stop or Volume Down ends the task.
+                tts?.stop()
+                startListening()
+            }
             else -> {
                 handsFreeActive = Prefs.handsFree(this)
                 misses = 0
@@ -632,6 +676,10 @@ Rules:
         override fun onError(error: Int) {
             listening = false
             refreshButtons()
+            if (running) {
+                setStatus("Didn't catch that, carrying on.")
+                return
+            }
             // Hands-free: silence twice in a row ends the conversation.
             if (handsFreeActive && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
                 misses++
@@ -654,6 +702,10 @@ Rules:
 
     private fun handleSpoken(t: String) {
         val lower = t.lowercase().trim()
+        if (running) {
+            if (lower in setOf("stop", "stop it", "cancel", "abort", "quit")) stop() else steerTask(t)
+            return
+        }
         if (lower in setOf("stop", "stop listening", "that's all", "thats all", "thank you", "thanks", "bye", "goodbye")) {
             handsFreeActive = false
             setStatus("Okay. Tap 🎤 when you need me.", 4000)
@@ -681,7 +733,10 @@ Rules:
     // ---------------------------------------------------------------- running a task
 
     fun runTask(goal: String) {
-        if (running) return
+        if (running) {
+            steerTask(goal)
+            return
+        }
         running = true
         cancel = false
         refreshButtons()
@@ -769,7 +824,7 @@ Rules:
             throw Exception("Add your Gemini key in the VoiceDive app first.")
         }
         val simple = goal.split(" ").size <= 6 && !Regex("\\b(and|then|after|all|every|consolidate|compare)\\b").containsMatchIn(goal.lowercase())
-        val model = if (simple && Prefs.model(this) == Prefs.DEFAULT_MODEL) Prefs.FAST_MODEL else Prefs.model(this)
+        val model = if (simple && !BIG_JOB.containsMatchIn(goal) && Prefs.model(this) == Prefs.DEFAULT_MODEL) Prefs.FAST_MODEL else Prefs.model(this)
         RunLog.add("Model: $model")
         agentLoop(goal, Gemini(Prefs.apiKey(this), model))
     }
@@ -838,23 +893,67 @@ Rules:
         val history = ArrayList<String>()
         var lastSig = ""
         var repeats = 0
-        for (call in 1..MAX_CALLS) {
+        val tips = tipsFor(goal)
+        var budget = if (BIG_JOB.containsMatchIn(goal)) MAX_CALLS_BIG else MAX_CALLS
+        var plan: List<String> = emptyList()
+        var planStep = 0
+        var notes = ""
+        var lastThumb: IntArray? = null
+        var view = 0
+        val said = ArrayList<String>()
+        steer.clear()
+        var call = 0
+        while (true) {
             if (cancel) throw StopException()
-            val shot = takeShot()
+            holdWhileListening()
+            if (call >= budget) {
+                if (!confirm("This is taking many steps. Keep going?")) {
+                    if (cancel) throw StopException()
+                    break
+                }
+                budget += 20
+            }
+            call++
+            while (true) said.add(steer.poll() ?: break)
             var els = collectElements()
+            // Games, editors and 3D apps draw their own screen: hardly any labelled elements to go by.
+            val visual = els.count { it.label.isNotEmpty() } < 12 || tips.isNotEmpty()
+            val shot = takeShot(visual)
+            val changed = visiblyChanged(lastThumb, shot.thumb)
+            if (changed != false) view++
+            lastThumb = shot.thumb ?: lastThumb
             val prompt = buildString {
-                append("Goal: ").append(goal).append("\n\nDone so far:\n")
+                append("Goal: ").append(goal).append('\n')
+                if (said.isNotEmpty()) {
+                    append("While you worked, the owner said (newest last, this overrides the goal):\n")
+                    said.forEach { append("- \"").append(it).append("\"\n") }
+                }
+                append(tips)
+                if (plan.isNotEmpty()) {
+                    append("\nYour plan (you are on step $planStep):\n")
+                    plan.forEachIndexed { i, p -> append("${i + 1}. $p\n") }
+                }
+                if (notes.isNotEmpty()) append("\nYour notes: ").append(notes).append('\n')
+                if (call > 1 && changed != null) append("\nScreen changed since your last actions: ").append(if (changed) "yes" else "NO").append('\n')
+                append("\nDone so far:\n")
                 if (history.isEmpty()) append("(nothing yet)\n") else history.takeLast(14).forEach { append(it).append('\n') }
-                append("\nScreen: ${shot.w}x${shot.h} screenshot pixels. Current app: ")
+                append("\nCurrent app: ")
                 append(rootInActiveWindow?.packageName ?: "unknown").append('\n')
                 if (shot.b64 == null) append("(screenshot unavailable, use the element list)\n")
                 append("Elements:\n")
-                els.forEach { append(describe(it, shot.scale)).append('\n') }
+                els.forEach { append(describe(it, shot)).append('\n') }
             }
 
             val t0 = SystemClock.uptimeMillis()
             val reply = askOrStop(gemini, prompt, shot.b64)
             RunLog.add("Gemini #$call (${(SystemClock.uptimeMillis() - t0) / 100 / 10.0}s): ${reply.take(400)}")
+
+            // The owner spoke while Gemini was thinking: this answer is already out of date.
+            holdWhileListening()
+            if (steer.isNotEmpty()) {
+                history.add("(the owner changed the instructions; the last plan was not carried out)")
+                continue
+            }
 
             val j = try {
                 parseJson(reply)
@@ -862,8 +961,16 @@ Rules:
                 history.add("(previous reply was not valid JSON)")
                 continue
             }
+            j.optJSONArray("plan")?.let { arr ->
+                if (arr.length() > 0) {
+                    plan = (0 until min(arr.length(), 15)).map { arr.optString(it) }
+                    if (plan.size >= 4) budget = max(budget, MAX_CALLS_BIG)
+                }
+            }
+            planStep = j.optInt("step", planStep).coerceIn(0, plan.size)
+            if (j.has("notes")) notes = j.optString("notes").take(1200)
             val say = j.optString("say").trim()
-            if (say.isNotBlank()) setStatus(say)
+            if (say.isNotBlank()) setStatus(if (plan.size >= 4 && planStep > 0) "$planStep/${plan.size}  $say" else say)
 
             val actions = j.optJSONArray("actions") ?: JSONArray().put(j)
             var screenChanged = false
@@ -871,6 +978,11 @@ Rules:
 
             for (i in 0 until min(actions.length(), MAX_ACTIONS_PER_CALL)) {
                 if (cancel) throw StopException()
+                holdWhileListening()
+                if (steer.isNotEmpty()) {
+                    stoppedEarly = true
+                    break
+                }
                 val a = actions.optJSONObject(i) ?: continue
                 val act = actionName(a)
 
@@ -907,7 +1019,8 @@ Rules:
                 val what = describeAction(act, a, target)
 
                 // Stuck-detection: the same action on an unchanged screen.
-                val sig = what + "#" + screenPrint(els)
+                // On self-drawn screens the same tap can be right twice in one plan, and the picture tells if it worked.
+                val sig = what + "#" + screenPrint(els) + if (visual && shot.thumb != null) "#$view.$i" else ""
                 if (sig == lastSig) {
                     repeats++
                     RunLog.add("Repeat detected ($repeats): $what")
@@ -939,7 +1052,7 @@ Rules:
                 }
 
                 val result = try {
-                    execute(act, a, target, shot.scale)
+                    execute(act, a, target, shot)
                 } catch (e: StopException) {
                     throw e
                 } catch (e: Exception) {
@@ -965,6 +1078,52 @@ Rules:
             }
         }
         finish("I couldn't finish that in time. Try saying it more simply.")
+    }
+
+    private fun tipsFor(goal: String): String {
+        val g = goal.lowercase()
+        fun has(words: String) = Regex("\\b(?:$words)\\b").containsMatchIn(g)
+        return when {
+            has("youtube|spotify|movie|song|music") && !has("edit|trim|cut|games?") -> ""
+            has("trim|timeline|reel|capcut|inshot|kinemaster|clips?|edit (?:a |the |my |this )?video") -> VIDEO_TIPS
+            has("sculpt|3d|paint|sketch|draw|nomad|blender|tinkercad") -> MODEL_TIPS
+            has("games?|chess|ludo|puzzle|solitaire|sudoku|wordle|2048|level|play (?:against|with|as)") -> GAME_TIPS
+            else -> ""
+        }
+    }
+
+    // ---- talking while it works
+
+    private val steer = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /** The owner said something during a task: finish the current touch, then follow it. */
+    private fun steerTask(t: String) {
+        RunLog.add("Owner said while working: $t")
+        steer.add(t)
+        setStatus("Got it: “$t”")
+    }
+
+    /** Hands off the screen while the owner is talking. */
+    private fun holdWhileListening() {
+        val start = SystemClock.uptimeMillis()
+        while (listening && SystemClock.uptimeMillis() - start < 15_000) sleepC(100)
+    }
+
+    /** null = can't tell. The top strip is ignored because of the clock. */
+    private fun visiblyChanged(a: IntArray?, b: IntArray?): Boolean? {
+        if (a == null || b == null) return null
+        return (THUMB * 2 until THUMB * THUMB).any { kotlin.math.abs(a[it] - b[it]) > 9 }
+    }
+
+    private val THUMB = 48
+
+    private fun thumbOf(bmp: Bitmap): IntArray {
+        val t = Bitmap.createScaledBitmap(bmp, THUMB, THUMB, true)
+        val px = IntArray(THUMB * THUMB)
+        t.getPixels(px, 0, THUMB, 0, 0, THUMB, THUMB)
+        if (t !== bmp) t.recycle()
+        for (i in px.indices) px[i] = (Color.red(px[i]) * 3 + Color.green(px[i]) * 6 + Color.blue(px[i])) / 10
+        return px
     }
 
     @Volatile private var activeGemini: Gemini? = null
@@ -1047,15 +1206,13 @@ Rules:
 
     @Volatile private var lastShotAt = 0L
 
-    private fun takeShot(): Shot {
+    private fun takeShot(sharp: Boolean = false): Shot {
         val b = wm.currentWindowMetrics.bounds
         val sw = b.width()
         val sh = b.height()
         if (!Prefs.screenshots(this)) {
             // Screen-reading only (no picture). Needed on ColorOS 17, which stops apps that capture the screen.
-            val f = min(1f, 896f / max(sw, sh))
-            val outW = max(1, (sw * f).toInt())
-            return Shot(null, sw.toFloat() / outW, outW, max(1, (sh * f).toInt()))
+            return Shot(null, sw / 1000f, sh / 1000f, null)
         }
         lastShotAt = SystemClock.uptimeMillis()
         // Hide our own bar and glow so they don't cover what the model needs to see.
@@ -1100,18 +1257,18 @@ Rules:
         val src = bmp
         val w0 = src?.width ?: sw
         val h0 = src?.height ?: sh
-        val f = min(1f, 896f / max(w0, h0))
+        val f = min(1f, (if (sharp) 1408f else 896f) / max(w0, h0))
         val outW = max(1, (w0 * f).toInt())
         val outH = max(1, (h0 * f).toInt())
-        val scale = sw.toFloat() / outW
-        if (src == null) return Shot(null, scale, outW, outH)
+        if (src == null) return Shot(null, sw / 1000f, sh / 1000f, null)
 
         val scaled = Bitmap.createScaledBitmap(src, outW, outH, true)
         val bos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 55, bos)
+        scaled.compress(Bitmap.CompressFormat.JPEG, if (sharp) 70 else 55, bos)
+        val thumb = thumbOf(scaled)
         if (scaled !== src) scaled.recycle()
         src.recycle()
-        return Shot(Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP), scale, outW, outH)
+        return Shot(Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP), sw / 1000f, sh / 1000f, thumb)
     }
 
     private fun collectElements(): List<Element> {
@@ -1141,11 +1298,11 @@ Rules:
         return out
     }
 
-    private fun describe(e: Element, scale: Float): String {
+    private fun describe(e: Element, shot: Shot): String {
         val n = e.node
         val cls = n.className?.toString()?.substringAfterLast('.') ?: "View"
-        val cx = (e.rect.exactCenterX() / scale).toInt()
-        val cy = (e.rect.exactCenterY() / scale).toInt()
+        val cx = (e.rect.exactCenterX() / shot.sx).toInt()
+        val cy = (e.rect.exactCenterY() / shot.sy).toInt()
         return buildString {
             append("[${e.id}] $cls")
             if (e.label.isNotEmpty()) append(" \"${e.label}\"")
@@ -1168,31 +1325,80 @@ Rules:
         a.optString("direction").takeIf { it.isNotBlank() }?.let { append(" $it") }
         a.optString("app").takeIf { it.isNotBlank() }?.let { append(" $it") }
         if (target == null && a.has("x")) append(" at (${a.optInt("x")},${a.optInt("y")})")
+        if (a.has("x2")) append(" to (${a.optInt("x2")},${a.optInt("y2")})")
+        if (a.has("scale")) append(" x${a.optDouble("scale")}")
+        if (a.has("degrees")) append(" ${a.optInt("degrees")}°")
+        a.optJSONArray("strokes")?.let { append(" ${it.length()} strokes ${it.toString().hashCode()}") }
+        a.optJSONArray("fingers")?.let { append(" $it") }
     }
 
     // ---------------------------------------------------------------- acting
 
-    private fun execute(action: String, a: JSONObject, target: Element?, scale: Float): String {
+    private fun execute(action: String, a: JSONObject, target: Element?, shot: Shot): String {
         return when (action) {
             "tap" -> when {
                 target != null -> clickNode(target)
-                else -> point(a, scale)?.let { if (tapAt(it.x, it.y, 60)) "tapped" else "failed: tap" }
+                else -> point(a, shot)?.let { if (tapAt(it.x, it.y, 60)) "tapped" else "failed: tap" }
                     ?: "no target given"
             }
             "long_press" -> {
-                val p = target?.let { PointF(it.rect.exactCenterX(), it.rect.exactCenterY()) } ?: point(a, scale)
+                val p = target?.let { PointF(it.rect.exactCenterX(), it.rect.exactCenterY()) } ?: point(a, shot)
                     ?: return "no target given"
-                if (tapAt(p.x, p.y, 800)) "long-pressed" else "failed: long press"
+                if (tapAt(p.x, p.y, a.optLong("ms", 800).coerceIn(500, 10_000))) "long-pressed" else "failed: long press"
             }
             "type" -> typeText(target, a.optString("text"), a.optBoolean("submit"))
             "enter" -> pressEnter()
             "scroll" -> scroll(target, a.optString("direction", "down").lowercase())
             "swipe" -> {
-                val p = point(a, scale) ?: return "no start point"
+                val p = point(a, shot) ?: return "no start point"
                 if (!a.has("x2") || !a.has("y2")) return "no end point"
-                val x2 = a.optDouble("x2").toFloat() * scale
-                val y2 = a.optDouble("y2").toFloat() * scale
-                if (swipe(p.x, p.y, x2, y2)) "swiped" else "failed: swipe"
+                val q = at(a.optDouble("x2"), a.optDouble("y2"), shot)
+                if (swipe(p.x, p.y, q.x, q.y)) "swiped" else "failed: swipe"
+            }
+            "double_tap" -> {
+                val p = target?.let { PointF(it.rect.exactCenterX(), it.rect.exactCenterY()) } ?: point(a, shot)
+                    ?: return "no target given"
+                main.post { glow?.showTap(p.x, p.y) }
+                fun dot(start: Long) = GestureDescription.StrokeDescription(Path().apply { moveTo(p.x, p.y) }, start, 50)
+                if (strokes(listOf(dot(0), dot(160)))) "double-tapped" else "failed: double tap"
+            }
+            "drag" -> {
+                val p = target?.let { PointF(it.rect.exactCenterX(), it.rect.exactCenterY()) } ?: point(a, shot)
+                    ?: return "no start point"
+                if (!a.has("x2") || !a.has("y2")) return "no end point"
+                val q = at(a.optDouble("x2"), a.optDouble("y2"), shot)
+                val ok = drag(p, q, a.optLong("hold", 0).coerceIn(0, 3000), a.optLong("ms", 700).coerceIn(150, 8000))
+                if (ok) "dragged" else "failed: drag"
+            }
+            "pinch" -> {
+                val p = point(a, shot) ?: return "no centre point"
+                val f = a.optDouble("scale", 2.0).coerceIn(0.1, 10.0).toFloat()
+                if (twoFingers(p, f, 0f)) "pinched" else "failed: pinch"
+            }
+            "rotate" -> {
+                val p = point(a, shot) ?: return "no centre point"
+                if (twoFingers(p, 1f, a.optDouble("degrees", 90.0).coerceIn(-170.0, 170.0).toFloat())) "rotated" else "failed: rotate"
+            }
+            "pan" -> {
+                val p = point(a, shot) ?: return "no start point"
+                if (!a.has("x2") || !a.has("y2")) return "no end point"
+                val q = at(a.optDouble("x2"), a.optDouble("y2"), shot)
+                val gap = dp(50).toFloat()
+                fun finger(dx: Float) = GestureDescription.StrokeDescription(
+                    line(PointF(p.x + dx, p.y), PointF(q.x + dx, q.y)), 0, 600
+                )
+                if (strokes(listOf(finger(-gap), finger(gap)))) "moved the view" else "failed: pan"
+            }
+            "draw" -> drawStrokes(a.optJSONArray("strokes") ?: return "no strokes given", shot)
+            "touches" -> {
+                val f = a.optJSONArray("fingers") ?: return "no fingers given"
+                val list = (0 until min(f.length(), 5)).mapNotNull { k ->
+                    val o = f.optJSONObject(k) ?: return@mapNotNull null
+                    val p = point(o, shot) ?: return@mapNotNull null
+                    val q = if (o.has("x2") && o.has("y2")) at(o.optDouble("x2"), o.optDouble("y2"), shot) else p
+                    GestureDescription.StrokeDescription(line(p, q), 0, o.optLong("ms", 500).coerceIn(50, 10_000))
+                }
+                if (list.isEmpty()) "no fingers given" else if (strokes(list)) "touched" else "failed: touches"
             }
             "back" -> { performGlobalAction(GLOBAL_ACTION_BACK); "went back" }
             "home" -> { performGlobalAction(GLOBAL_ACTION_HOME); "went home" }
@@ -1284,7 +1490,7 @@ Rules:
                 }
                 "copied ${text.length} characters"
             }
-            "wait" -> { sleepC(2000); "waited" }
+            "wait" -> { sleepC(a.optLong("ms", 2000).coerceIn(200, 15_000)); "waited" }
             else -> "unknown action '$action'"
         }
     }
@@ -1303,9 +1509,9 @@ Rules:
         return if (current != null && current in BROWSERS) current else null
     }
 
-    private fun point(a: JSONObject, scale: Float): PointF? {
+    private fun point(a: JSONObject, shot: Shot): PointF? {
         if (!a.has("x") || !a.has("y")) return null
-        return PointF(a.optDouble("x").toFloat() * scale, a.optDouble("y").toFloat() * scale)
+        return at(a.optDouble("x"), a.optDouble("y"), shot)
     }
 
     private fun isWebContent(node: AccessibilityNodeInfo): Boolean {
@@ -1407,15 +1613,79 @@ Rules:
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): Boolean =
         gesture(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 300)
 
-    private fun gesture(path: Path, duration: Long): Boolean {
-        val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
-            .build()
+    private fun gesture(path: Path, duration: Long): Boolean =
+        strokes(listOf(GestureDescription.StrokeDescription(path, 0, duration)))
+
+    /** A 0..1000 position as a point on the screen, kept just inside the edges (gestures outside are rejected). */
+    private fun at(x: Double, y: Double, shot: Shot) = PointF(
+        (x.coerceIn(1.0, 999.0) * shot.sx).toFloat(), (y.coerceIn(1.0, 999.0) * shot.sy).toFloat()
+    )
+
+    private fun line(p: PointF, q: PointF) = Path().apply {
+        moveTo(p.x, p.y)
+        if (p != q) lineTo(q.x, q.y)
+    }
+
+    /** Press, optionally hold until the app "picks it up", then move and let go. */
+    private fun drag(p: PointF, q: PointF, hold: Long, ms: Long): Boolean {
+        main.post { glow?.showTap(p.x, p.y) }
+        if (hold == 0L) return gesture(line(p, q), ms)
+        val first = GestureDescription.StrokeDescription(line(p, p), 0, hold, true)
+        if (!strokes(listOf(first))) return false
+        return strokes(listOf(first.continueStroke(line(p, q), 0, ms, false)))
+    }
+
+    /** Pinch and twist around a point: two fingers on opposite sides. */
+    private fun twoFingers(c: PointF, scale: Float, degrees: Float): Boolean {
+        val b = wm.currentWindowMetrics.bounds
+        val far = min(b.width(), b.height()) * 0.28f
+        val near = max(far / max(scale, 1f / scale), dp(24).toFloat())
+        val from = if (scale > 1f) near else far
+        val to = if (scale > 1f) far else if (scale < 1f) near else far
+        fun finger(side: Int) = Path().apply {
+            for (i in 0..24) {
+                val t = i / 24f
+                val r = (from + (to - from) * t) * side
+                val a = Math.toRadians((degrees * t).toDouble())
+                val x = (c.x + r * kotlin.math.cos(a).toFloat()).coerceIn(1f, b.width() - 2f)
+                val y = (c.y + r * kotlin.math.sin(a).toFloat()).coerceIn(1f, b.height() - 2f)
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+        }
+        return strokes(listOf(1, -1).map { GestureDescription.StrokeDescription(finger(it), 0, 600) })
+    }
+
+    private fun drawStrokes(all: JSONArray, shot: Shot): String {
+        var drawn = 0
+        for (k in 0 until min(all.length(), 60)) {
+            if (cancel) throw StopException()
+            if (steer.isNotEmpty()) break
+            val s = all.optJSONArray(k) ?: continue
+            val pts = (0 until min(s.length() / 2, 200)).map { at(s.optDouble(it * 2, 500.0), s.optDouble(it * 2 + 1, 500.0), shot) }
+            if (pts.isEmpty()) continue
+            var len = 0f
+            val path = Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 1 until pts.size) {
+                    lineTo(pts[i].x, pts[i].y)
+                    len += kotlin.math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+                }
+            }
+            val density = resources.displayMetrics.density
+            if (gesture(path, (len / density * 0.9f).toLong().coerceIn(80, 4000))) drawn++
+            sleepC(60)
+        }
+        return if (drawn == 0) "failed: drawing" else "drew $drawn of ${all.length()} strokes"
+    }
+
+    private fun strokes(list: List<GestureDescription.StrokeDescription>): Boolean {
+        val b = GestureDescription.Builder()
+        list.forEach { b.addStroke(it) }
         val latch = CountDownLatch(1)
         var ok = false
         barPassThrough(true)
         try {
-            val sent = dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
+            val sent = dispatchGesture(b.build(), object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     ok = true
                     latch.countDown()
@@ -1426,7 +1696,7 @@ Rules:
                 }
             }, null)
             if (!sent) return false
-            latch.await(3, TimeUnit.SECONDS)
+            latch.await(3000 + list.maxOf { it.startTime + it.duration }, TimeUnit.MILLISECONDS)
         } finally {
             barPassThrough(false)
         }

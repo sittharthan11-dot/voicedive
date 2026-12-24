@@ -1,0 +1,5 @@
+pillow==11.*
+uiautomation==2.0.*
+sounddevice==0.5.*
+imageio-ffmpeg==0.6.*
+pyinstaller==6.*

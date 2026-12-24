@@ -4,3 +4,7 @@ local.properties
 .idea/
 *.iml
 .DS_Store
+windows/out/
+windows/dist/
+windows/build/
+__pycache__/
