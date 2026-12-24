@@ -90,4 +90,8 @@ object Prefs {
     // ---- hands-free conversation
     fun handsFree(c: Context): Boolean = sp(c).getBoolean("hands_free", true)
     fun setHandsFree(c: Context, on: Boolean) = sp(c).edit().putBoolean("hands_free", on).apply()
+
+    // ---- liquid mic (Android 13+)
+    fun liquid(c: Context): Boolean = sp(c).getBoolean("liquid", true)
+    fun setLiquid(c: Context, on: Boolean) = sp(c).edit().putBoolean("liquid", on).apply()
 }

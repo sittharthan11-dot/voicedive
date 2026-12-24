@@ -199,6 +199,7 @@ class MainActivity : Activity() {
         buildQuickCard()
         buildRemoteCard()
         buildDevicesCard()
+        buildFriendsCard()
         buildSetupCard()
         buildOnOffCard()
         buildLogCard()
@@ -529,6 +530,29 @@ class MainActivity : Activity() {
         val needsSetup = Prefs.apiKey(this).isBlank() ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
         b.visibility = if (needsSetup) View.VISIBLE else View.GONE
+    }
+
+    private fun buildFriendsCard() {
+        val c = card("Liquid mic & tiny friends")
+        text(c, "The mic flows up to the status bar and a friend pops out. The bear appears by itself when you plug in the charger. The others are previews for now.", 13f, MUTED)
+        fun preview(label: String, f: Friend, title: String, body: String) = button(label, KEYC) {
+            val svc = AgentService.instance
+            if (svc == null) toast("Turn on VoiceDive in Accessibility first.")
+            else if (!svc.showFriend(f, title, body)) toast("Show the floating mic and switch the liquid mic on first (needs Android 13 or newer).")
+        }
+        row(c, preview("Bear", Friend.BEAR, "Charging", "64%, full in 40 min"),
+            preview("Bunny", Friend.BUNNY, "New message", "This is only a preview"))
+        row(c, preview("Kitten", Friend.KITTEN, "Getting late", "Time to put the tab down"),
+            preview("Frog", Friend.FROG, "Now playing", "Lo-fi evening mix"))
+        lateinit var b: TextView
+        fun label() = if (Prefs.liquid(this)) "Use the plain mic" else "Use the liquid mic"
+        b = button(label(), ACCENT2) {
+            val on = !Prefs.liquid(this)
+            val svc = AgentService.instance
+            if (svc != null) svc.setLiquid(on) else Prefs.setLiquid(this, on)
+            b.text = label()
+        }
+        row(c, b)
     }
 
     private fun buildOnOffCard() {

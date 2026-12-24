@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7 (build 12)
+Owner's design direction after several rounds: no big mascot. The mic itself is liquid, flows up to
+the status bar, and small, cute, high-detail characters pop out of the notification.
+- **Liquid mic** (`LiquidView`, `assets/liquid.agsl`, Android 13+): a liquid creature swirls around
+  the mic, ripples with the owner's real voice level, spins faster while working.
+- **Tiny friends**: the mic flows up, opens into a card, and a 3D-shaded friend pops out.
+  Bear = charging (real trigger). Bunny, kitten and frog are previews in the app.
+- Resting costs no drawing: it swims for a few seconds, then holds still until needed.
+- Falls back to the plain mic on older Android, or via "Use the plain mic" in the app.
+
 ## 0.6.1 (build 11)
 Owner log (tab): Gemini Flash sometimes took 30–60 s or timed out; "go back" waited a minute;
 "search in YouTube for AI videos" became a Google search; Stop didn't stop a slow request.

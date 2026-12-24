@@ -13,6 +13,7 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -126,6 +127,8 @@ Rules:
     private var bar: LinearLayout? = null
     private lateinit var barParams: WindowManager.LayoutParams
     private var glow: GlowView? = null
+    private var liquid: LiquidView? = null
+    private var chargeWatch: android.content.BroadcastReceiver? = null
     private lateinit var statusView: TextView
     private lateinit var micView: TextView
     private lateinit var stopView: TextView
@@ -165,6 +168,7 @@ Rules:
         main.postDelayed({
             if (instance !== this) return@postDelayed
             safe("link") { Link.start(this) }
+            safe("charging") { watchCharging() }
             Prefs.addServiceEvent(this, "step: phone-tab link started")
         }, 6000)
     }
@@ -203,6 +207,8 @@ Rules:
         try {
             bar?.let { wm.removeView(it) }
             glow?.let { wm.removeView(it) }
+            liquid?.let { wm.removeView(it) }
+            chargeWatch?.let { unregisterReceiver(it) }
         } catch (e: Exception) {
         }
         recognizer?.destroy()
@@ -322,6 +328,85 @@ Rules:
         } else {
             col.visibility = View.GONE
         }
+        if (Prefs.liquid(this)) safe("liquid mic") { addLiquid() }
+    }
+
+    private fun layerParams() = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        setFitInsetsTypes(0)
+    }
+
+    /** Draws the liquid mic over the plain button, which stays underneath to take the taps. Android 13+. */
+    private fun addLiquid() {
+        if (liquid != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val v = LiquidView(this, micView) { why ->
+            RunLog.add("Liquid mic unavailable: $why")
+            removeLiquid()
+        }
+        v.visibility = if (Prefs.bubbleShown(this)) View.VISIBLE else View.GONE
+        wm.addView(v, layerParams())
+        liquid = v
+        micView.text = ""
+        micView.contentDescription = "Talk to VoiceDive"
+        refreshButtons()
+    }
+
+    private fun removeLiquid() {
+        val v = liquid ?: return
+        liquid = null
+        try {
+            wm.removeView(v)
+        } catch (e: Exception) {
+        }
+        micView.text = "🎤"
+        refreshButtons()
+    }
+
+    fun setLiquid(on: Boolean) {
+        Prefs.setLiquid(this, on)
+        main.post { safe("liquid mic") { if (on) addLiquid() else removeLiquid() } }
+    }
+
+    /** Shows a card with a tiny friend. Returns false if the liquid mic isn't running. */
+    fun showFriend(friend: Friend, title: String, text: String): Boolean {
+        val v = liquid ?: return false
+        if (!Prefs.bubbleShown(this)) return false
+        main.post { v.notify(friend, title, text) }
+        return true
+    }
+
+    private fun watchCharging() {
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: Intent) {
+                // Give Android a moment to estimate the charging time.
+                main.postDelayed({
+                    if (instance !== this@AgentService) return@postDelayed
+                    val bm = getSystemService(android.os.BatteryManager::class.java)
+                    val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    val mins = (bm.computeChargeTimeRemaining() / 60_000).toInt()
+                    val left = when {
+                        pct >= 100 -> "Full. Nothing left to drink"
+                        mins >= 60 -> "$pct%, full in ${mins / 60} h ${mins % 60} min"
+                        mins > 0 -> "$pct%, full in $mins min"
+                        else -> "$pct% and filling up"
+                    }
+                    showFriend(Friend.BEAR, "Charging", left)
+                }, 1500)
+            }
+        }
+        registerReceiver(r, android.content.IntentFilter(Intent.ACTION_POWER_CONNECTED))
+        chargeWatch = r
     }
 
     /** Full-screen, touch-through glow layer; created the first time a task runs. */
@@ -356,6 +441,7 @@ Rules:
         Prefs.setBubbleShown(this, show)
         main.post {
             bar?.visibility = if (show) View.VISIBLE else View.GONE
+            liquid?.visibility = if (show) View.VISIBLE else View.GONE
             if (!show) glow?.stopGlow()
         }
     }
@@ -415,13 +501,20 @@ Rules:
     private fun refreshButtons() = main.post {
         if (!::stopView.isInitialized || !::micView.isInitialized) return@post
         stopView.visibility = if (running) View.VISIBLE else View.GONE
-        micView.background = circle(
-            when {
-                listening -> LISTEN
-                running -> BUSY
-                else -> IDLE
-            }
-        )
+        val lq = liquid
+        if (lq != null) {
+            micView.background = null
+            micView.elevation = 0f
+            lq.setState(listening, running)
+        } else {
+            micView.background = circle(
+                when {
+                    listening -> LISTEN
+                    running -> BUSY
+                    else -> IDLE
+                }
+            )
+        }
         if (running) {
             ensureGlow()
             glow?.startGlow()
@@ -512,7 +605,9 @@ Rules:
     private val listener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) {
+            liquid?.setVoice((rmsdB + 2f) / 12f)
+        }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -967,6 +1062,7 @@ Rules:
         onMain {
             bar?.visibility = View.INVISIBLE
             glow?.visibility = View.INVISIBLE
+            liquid?.visibility = View.INVISIBLE
         }
         val latch = CountDownLatch(1)
         var bmp: Bitmap? = null
@@ -993,7 +1089,10 @@ Rules:
         } catch (e: Exception) {
         } finally {
             onMain {
-                if (Prefs.bubbleShown(this)) bar?.visibility = View.VISIBLE
+                if (Prefs.bubbleShown(this)) {
+                    bar?.visibility = View.VISIBLE
+                    liquid?.visibility = View.VISIBLE
+                }
                 glow?.visibility = View.VISIBLE
             }
         }

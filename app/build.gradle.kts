@@ -13,8 +13,8 @@ android {
         applicationId = "com.voicedive.app"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.6.1"
+        versionCode = 12
+        versionName = "0.7"
     }
 
     // Fixed key so every new build installs as an update over the old one.

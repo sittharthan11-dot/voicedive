@@ -3,6 +3,8 @@
 Status of the VoiceDive project. Newest decisions at the top.
 
 ## Now
+- [ ] Owner tests 0.7 on the Oppo Pad: smoothness, battery, card position, look of the liquid mic.
+- [ ] Then hook up the other friends: bunny = new messages, kitten = bedtime, frog = music.
 - [ ] Test 0.5: hands-free on tab and phone; phone remote mode; "tell the tab to …".
 - [ ] Next big step: **Live mode** with Gemini Live (two-way voice, interruptions, actions while talking).
 - [ ] Owner pairs the Vibe One and tests: power on/off, open apps, YouTube search, remote pad.
