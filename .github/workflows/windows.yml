@@ -32,6 +32,7 @@ jobs:
           $p = Start-Process dist\VoiceDive-Windows.exe -ArgumentList '--selftest', "$pwd\out" -PassThru
           if (-not $p.WaitForExit(420000)) { $p.Kill(); "timed out"; exit 1 }
           Get-Content out\results.json -Encoding utf8
+          if (Test-Path out\bar.jpg) { "BARJPG " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\out\bar.jpg")) }
           exit $p.ExitCode
       - uses: actions/upload-artifact@v4
         if: always()

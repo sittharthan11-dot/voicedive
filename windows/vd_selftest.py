@@ -251,7 +251,15 @@ def main(out):
         b.root.mainloop()
         for k, v in r.items():
             v.save(os.path.join(out, "bar_%s.png" % k))
-        assert r["hidden"].tobytes() != r["shown"].tobytes(), "bar not excluded from screenshots, or not visible"
+        def teal(im):
+            return sum(1 for q in im.getdata() if abs(q[0] - 0x25) + abs(q[1] - 0xd0) + abs(q[2] - 0xc0) < 12)
+        assert teal(r["shown"]) > 50, "the bar isn't visible"
+        assert teal(r["hidden"]) == 0, "the bar shows up in the pictures sent to Gemini"
+        strip = tools.Image.new("RGB", (700, 520))
+        for n, k in enumerate(("shown", "ask")):
+            im = r[k]
+            strip.paste(im.crop((im.width // 2 - 350, im.height - 260, im.width // 2 + 350, im.height)), (0, n * 260))
+        strip.save(os.path.join(out, "bar.jpg"), quality=60)
     check("the bar", the_bar)
     check("gives up when stuck", stuck)
 

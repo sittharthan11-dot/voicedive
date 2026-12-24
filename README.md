@@ -5,6 +5,8 @@ OpenAI Skydive, inspired by the open-source [Freefall](https://github.com/walidb
 
 **Download the latest build:** [VoiceDive.apk](../../releases/latest/download/VoiceDive.apk)
 
+**Windows (test version):** [VoiceDive-Windows.exe](../../releases/download/windows/VoiceDive-Windows.exe), code in `windows/`
+
 ## How it works
 
 - An Android **accessibility service** shows a 🎤 bar at the bottom of every screen.

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8 (build 13) and the first Windows version
+Owner asked for complex jobs (games, video editing, 3D) compared with Skydive, and the gaps closed.
+**Tablet**
+- **Fixed: taps by position missed.** Gemini answers in 0-1000 positions; they were read as pixels.
+  This broke every screen without labelled buttons (games, timelines, 3D canvases).
+- New touches: drag (with hold), double tap, pinch, two-finger twist and pan, freehand drawing, up to 5 fingers.
+- Long jobs: a plan with step numbers, notes it keeps between looks, up to 45 looks, then asks to go on.
+- **Talk while it works**: tap the mic mid-task to correct it. Stop = the Stop button or Volume Down.
+- Compares pictures to see whether an action had any effect (the old check misfired in games).
+- Sharper picture and extra know-how for games, video editors and 3D/drawing apps.
+**Windows** (`windows/`, release tag `windows`)
+- Same brain with mouse and keyboard. Ctrl+Alt+Space talks, Ctrl+Alt+Q or grabbing the mouse stops.
+- `look_at_video` + `edit_video`: sees and cuts video files directly with ffmpeg; originals are never changed.
+- `make_3d`: Gemini writes a Blender script, it is checked (no files, internet or programs), then built in Blender.
+- Every build runs a self-test on a real Windows desktop before it is published.
+
 ## 0.7 (build 12)
 Owner's design direction after several rounds: no big mascot. The mic itself is liquid, flows up to
 the status bar, and small, cute, high-detail characters pop out of the notification.
