@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1 (build 14)
+Owner: it cut in before the sentence was finished, and got many words wrong.
+- **New listener (`Ear`, `SpeechGate`)**: VoiceDive records by itself; Gemini writes the speech down and
+  judges whether the sentence is finished. Finished: goes after a 1.4 s pause. Unfinished: waits up to 5 s.
+- Gemini is told about Indian English, mixed languages, the installed app names and the question it just asked.
+- Tap the mic again to send at once. Music and videos pause while listening.
+- Android's speech engine is only the backup (no key, no internet, free limit), now set to English (India).
+- The run log shows how each command was heard.
+- Windows version put on hold: the owner found it didn't work well. Focus is the tablet.
+
 ## 0.8 (build 13) and the first Windows version
 Owner asked for complex jobs (games, video editing, 3D) compared with Skydive, and the gaps closed.
 **Tablet**

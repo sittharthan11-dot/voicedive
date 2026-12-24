@@ -18,9 +18,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.Display
@@ -176,7 +173,6 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
     private var hideStatus: Runnable? = null
 
     private var tts: TextToSpeech? = null
-    private var recognizer: SpeechRecognizer? = null
 
     @Volatile private var running = false
     @Volatile private var cancel = false
@@ -251,7 +247,7 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
             chargeWatch?.let { unregisterReceiver(it) }
         } catch (e: Exception) {
         }
-        recognizer?.destroy()
+        ear.destroy()
         tts?.shutdown()
         super.onDestroy()
     }
@@ -597,7 +593,7 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
         activeGemini?.abort()
         confirmLatch?.countDown()
         if (listening) {
-            recognizer?.cancel()
+            ear.cancel()
             listening = false
         }
         tts?.stop()
@@ -609,7 +605,11 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
 
     private fun onMicTapped() {
         when {
-            listening -> recognizer?.stopListening()
+            listening -> {
+                // Finished talking: don't wait for the pause.
+                setStatus("One moment…")
+                ear.finish()
+            }
             running -> {
                 // Talk to it while it works. ■ Stop or Volume Down ends the task.
                 tts?.stop()
@@ -628,76 +628,56 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
             setStatus("Open the VoiceDive app and tap \"Allow microphone\".", 6000)
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus("No speech engine found. Update the Google app, or type the task in the VoiceDive app.", 8000)
-            return
-        }
-        if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(listener)
-            }
-        }
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        val question = pendingQuestion?.second.takeIf { SystemClock.uptimeMillis() - pendingAt < 90_000 }
         listening = true
         refreshButtons()
         setStatus("Listening…")
-        recognizer?.startListening(i)
+        ear.start(question)
     }
 
-    private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {
-            liquid?.setVoice((rmsdB + 2f) / 12f)
-        }
-        override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onEvent(eventType: Int, params: Bundle?) {}
+    private val ear by lazy {
+        Ear(this, object : Ear.Callbacks {
+            override fun onLevel(level: Float) {
+                liquid?.setVoice(level)
+            }
 
-        override fun onPartialResults(partialResults: Bundle?) {
-            val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (!t.isNullOrBlank()) setStatus("“$t”")
-        }
+            override fun onPartial(text: String) = setStatus("“$text…”")
 
-        override fun onResults(results: Bundle?) {
-            listening = false
-            refreshButtons()
-            val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (t.isNullOrBlank()) {
-                setStatus("Didn't catch that. Tap 🎤 and try again.", 5000)
-            } else {
+            override fun onText(text: String) {
+                listening = false
                 misses = 0
-                handleSpoken(t)
+                refreshButtons()
+                handleSpoken(text)
             }
-        }
 
-        override fun onError(error: Int) {
-            listening = false
-            refreshButtons()
-            if (running) {
-                setStatus("Didn't catch that, carrying on.")
-                return
-            }
-            // Hands-free: silence twice in a row ends the conversation.
-            if (handsFreeActive && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
-                misses++
-                if (misses < 2) {
-                    main.postDelayed({ if (!running && !listening) startListening() }, 300)
+            override fun onQuiet() {
+                listening = false
+                refreshButtons()
+                if (running) {
+                    setStatus("Didn't catch that, carrying on.")
                     return
                 }
-                handsFreeActive = false
-                setStatus("Hands-free paused. Tap 🎤 to talk again.", 5000)
-                return
+                // Hands-free: silence twice in a row ends the conversation.
+                if (handsFreeActive) {
+                    misses++
+                    if (misses < 2) {
+                        main.postDelayed({ if (!running && !listening) startListening() }, 300)
+                        return
+                    }
+                    handsFreeActive = false
+                    setStatus("Hands-free paused. Tap 🎤 to talk again.", 5000)
+                    return
+                }
+                setStatus("Didn't catch that. Tap 🎤 and try again.", 5000)
             }
-            setStatus(
-                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                    "Didn't catch that. Tap 🎤 and try again."
-                else "Speech problem (code $error). Try again.",
-                5000
-            )
-        }
+
+            override fun onProblem(message: String) {
+                listening = false
+                refreshButtons()
+                setStatus(message, 6000)
+                if (!running && handsFreeActive) main.postDelayed({ if (!running && !listening && handsFreeActive) startListening() }, 1200)
+            }
+        })
     }
 
     private fun handleSpoken(t: String) {
@@ -743,6 +723,8 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
         setStatus("“$goal”")
         RunLog.newTask()
         RunLog.add("Goal: $goal")
+        if (Ear.lastInfo.isNotEmpty()) RunLog.add(Ear.lastInfo)
+        Ear.lastInfo = ""
         val started = SystemClock.uptimeMillis()
         worker.execute {
             try {
@@ -1106,7 +1088,7 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
     /** Hands off the screen while the owner is talking. */
     private fun holdWhileListening() {
         val start = SystemClock.uptimeMillis()
-        while (listening && SystemClock.uptimeMillis() - start < 15_000) sleepC(100)
+        while (listening && SystemClock.uptimeMillis() - start < 65_000) sleepC(100)
     }
 
     /** null = can't tell. The top strip is ignored because of the clock. */

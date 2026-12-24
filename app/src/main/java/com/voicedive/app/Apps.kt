@@ -17,6 +17,19 @@ object Apps {
         ).map { Pair(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
     }
 
+    /** App names, for understanding speech. Kept for ten minutes: reading them all takes a moment. */
+    fun labels(ctx: Context): List<String> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (names.isEmpty() || now - namesAt > 600_000) {
+            names = list(ctx).map { it.first }.distinct().sorted()
+            namesAt = now
+        }
+        return names
+    }
+
+    @Volatile private var names: List<String> = emptyList()
+    @Volatile private var namesAt = 0L
+
     /** Returns (label, package) of the best-matching installed app, or null. */
     fun find(ctx: Context, name: String): Pair<String, String>? {
         val q = name.lowercase().trim().removePrefix("the ").removeSuffix(" app").trim()

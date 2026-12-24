@@ -13,9 +13,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -66,7 +63,6 @@ class MainActivity : Activity() {
     private lateinit var logText: TextView
     private lateinit var speakToggle: TextView
 
-    private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var tts: android.speech.tts.TextToSpeech? = null
     private var convo = false
@@ -230,7 +226,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         tts?.shutdown()
-        recognizer?.destroy()
+        ear.destroy()
         super.onDestroy()
     }
 
@@ -297,7 +293,11 @@ class MainActivity : Activity() {
                 setColor(ACCENT)
             }
             setOnClickListener {
-                if (listening || convo) {
+                if (listening) {
+                    // Finished talking: don't wait for the pause.
+                    resultText.text = "One moment…"
+                    ear.finish()
+                } else if (convo) {
                     convo = false
                     stopListening()
                     resultText.text = "Okay. Tap the mic when you need me."
@@ -629,55 +629,46 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            toast("No speech engine found. Type the command instead.")
-            return
-        }
-        val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onPartialResults(partialResults: Bundle?) {
-                partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    ?.let { if (it.isNotBlank()) resultText.text = "“$it”" }
+        setListening(true)
+        resultText.text = "Listening…"
+        ear.start()
+    }
+
+    private val ear by lazy {
+        Ear(this, object : Ear.Callbacks {
+            override fun onPartial(text: String) {
+                resultText.text = "“$text…”"
             }
-            override fun onResults(results: Bundle?) {
+
+            override fun onText(text: String) {
                 setListening(false)
-                val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (said.isNullOrBlank()) {
-                    resultText.text = "Didn't catch that. Tap the mic again."
-                } else {
-                    misses = 0
-                    run(said, t)
-                }
+                misses = 0
+                run(text, convoTarget)
             }
-            override fun onError(error: Int) {
+
+            override fun onQuiet() {
                 setListening(false)
-                if (convo && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                if (convo) {
                     misses++
                     if (misses < 2) {
-                        window.decorView.postDelayed({ if (convo && !listening) listen(t) }, 300)
+                        window.decorView.postDelayed({ if (convo && !listening) listen(convoTarget) }, 300)
                         return
                     }
                 }
                 convo = false
                 resultText.text = "Tap the mic to talk."
             }
+
+            override fun onProblem(message: String) {
+                setListening(false)
+                convo = false
+                resultText.text = message
+            }
         })
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        setListening(true)
-        resultText.text = "Listening…"
-        r.startListening(i)
     }
 
     private fun stopListening() {
-        recognizer?.stopListening()
+        ear.cancel()
         setListening(false)
     }
 
