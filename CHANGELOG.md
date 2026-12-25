@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9 (build 15)
+Owner sent a video with a character style they like: one simple glowing ball with pill eyes, all character in the motion.
+- **The liquid mic is now the character** (own design: water-drop colours, its own floating droplet). The mic symbol
+  splits into two eyes; it crouches, jumps to the top with a liquid trail, a card opens and it sits on it and acts.
+- Moods: message (reads along the lines), charging (fills up to the real level), low battery, music, bedtime.
+- Real triggers: charger plugged in, battery low. A happy hop when a task is done. Eyes open while listening and working.
+- Replaces the bunny, bear, kitten and frog. Much lighter to draw (no 3D ray marching).
+
 ## 0.8.1 (build 14)
 Owner: it cut in before the sentence was finished, and got many words wrong.
 - **New listener (`Ear`, `SpeechGate`)**: VoiceDive records by itself; Gemini writes the speech down and

@@ -533,17 +533,18 @@ class MainActivity : Activity() {
     }
 
     private fun buildFriendsCard() {
-        val c = card("Liquid mic & tiny friends")
-        text(c, "The mic flows up to the status bar and a friend pops out. The bear appears by itself when you plug in the charger. The others are previews for now.", 13f, MUTED)
-        fun preview(label: String, f: Friend, title: String, body: String) = button(label, KEYC) {
+        val c = card("Your liquid buddy")
+        text(c, "The mic is alive: it opens its eyes, jumps to the top of the screen and acts out what's happening. Charging and low battery come by themselves. Message, music and bedtime are previews for now.", 13f, MUTED)
+        fun preview(label: String, m: Mood, title: String, body: String, level: Float = -1f) = button(label, KEYC) {
             val svc = AgentService.instance
             if (svc == null) toast("Turn on VoiceDive in Accessibility first.")
-            else if (!svc.showFriend(f, title, body)) toast("Show the floating mic and switch the liquid mic on first (needs Android 13 or newer).")
+            else if (!svc.showMood(m, title, body, level)) toast("Show the floating mic and switch the liquid mic on first (needs Android 13 or newer).")
         }
-        row(c, preview("Bear", Friend.BEAR, "Charging", "64%, full in 40 min"),
-            preview("Bunny", Friend.BUNNY, "New message", "This is only a preview"))
-        row(c, preview("Kitten", Friend.KITTEN, "Getting late", "Time to put the tab down"),
-            preview("Frog", Friend.FROG, "Now playing", "Lo-fi evening mix"))
+        row(c, preview("Message", Mood.MESSAGE, "New message", "This is only a preview"),
+            preview("Charging", Mood.CHARGING, "Charging", "64%, full in 40 min", 0.64f))
+        row(c, preview("Music", Mood.MUSIC, "Now playing", "Lo-fi evening mix"),
+            preview("Bedtime", Mood.SLEEP, "Getting late", "Time to put the tab down"))
+        row(c, preview("Low battery", Mood.LOW_BATTERY, "Battery low", "15% left. I'm getting thirsty", 0.15f))
         lateinit var b: TextView
         fun label() = if (Prefs.liquid(this)) "Use the plain mic" else "Use the liquid mic"
         b = button(label(), ACCENT2) {

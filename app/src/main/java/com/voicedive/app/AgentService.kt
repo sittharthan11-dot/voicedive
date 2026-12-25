@@ -414,17 +414,23 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
         main.post { safe("liquid mic") { if (on) addLiquid() else removeLiquid() } }
     }
 
-    /** Shows a card with a tiny friend. Returns false if the liquid mic isn't running. */
-    fun showFriend(friend: Friend, title: String, text: String): Boolean {
+    /** The drop jumps up and acts this out on a card. Returns false if the liquid mic isn't running. */
+    fun showMood(mood: Mood, title: String, text: String, level: Float = -1f): Boolean {
         val v = liquid ?: return false
         if (!Prefs.bubbleShown(this)) return false
-        main.post { v.notify(friend, title, text) }
+        main.post { v.notify(mood, title, text, level) }
         return true
     }
 
     private fun watchCharging() {
         val r = object : android.content.BroadcastReceiver() {
             override fun onReceive(c: android.content.Context, i: Intent) {
+                if (i.action == Intent.ACTION_BATTERY_LOW) {
+                    val bm = getSystemService(android.os.BatteryManager::class.java)
+                    val pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    showMood(Mood.LOW_BATTERY, "Battery low", "$pct% left. I'm getting thirsty", pct / 100f)
+                    return
+                }
                 // Give Android a moment to estimate the charging time.
                 main.postDelayed({
                     if (instance !== this@AgentService) return@postDelayed
@@ -437,11 +443,13 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
                         mins > 0 -> "$pct%, full in $mins min"
                         else -> "$pct% and filling up"
                     }
-                    showFriend(Friend.BEAR, "Charging", left)
+                    showMood(Mood.CHARGING, "Charging", left, pct / 100f)
                 }, 1500)
             }
         }
-        registerReceiver(r, android.content.IntentFilter(Intent.ACTION_POWER_CONNECTED))
+        registerReceiver(r, android.content.IntentFilter(Intent.ACTION_POWER_CONNECTED).apply {
+            addAction(Intent.ACTION_BATTERY_LOW)
+        })
         chargeWatch = r
     }
 
@@ -813,6 +821,7 @@ This is drawing or 3D work. Build big simple shapes first, then details, then co
 
     private fun finish(msg: String) {
         RunLog.add("Done: $msg")
+        main.post { liquid?.cheer() }
         setStatus(msg, 6000)
         speak(msg)
         listenAgainAfter(msg)
